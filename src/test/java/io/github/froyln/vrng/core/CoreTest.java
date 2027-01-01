@@ -29,4 +29,23 @@ public class CoreTest {
 		b.restore(a.serialize());
 		assertEquals(40.0, b.biasMs(), 1e-9);
 	}
+
+	@Test
+	public void reopenBefore40TicksPausesResetTimer() {
+		Simulator s = new Simulator(123456789L, -80, 0, true, 40, 70);
+		s.trading = true;
+		s.needsInit = true;
+		s.resetTimer = 40;
+		s.now = 100L;
+		java.util.List<Simulator> init = java.util.Collections.singletonList(s);
+		Tracker t = new Tracker(init, 100L, 0, 0);
+		t.addEvent(Tracker.CLOSE, new long[]{100L}, Float.NaN);
+		t.addEvent(Tracker.OPEN, new long[]{115L}, Float.NaN);
+		t.advanceTo(120L);
+		assertEquals(1, t.size());
+		Simulator after = t.sims().get(0);
+		assertTrue(after.trading);
+		assertTrue(after.needsInit);
+		assertEquals(25, after.resetTimer);
+	}
 }

@@ -48,7 +48,7 @@ public final class AssistHud {
 		int borderColor = 0xCC44AAFF;
 		int bgColor = 0xCC10141A;
 		int headColor = 0xFFFFFF;
-		if (p == AssistController.Phase.COUNTDOWN) {
+		if (p == AssistController.Phase.COUNTDOWN && ctrl.window() != null) {
 			double rem = ctrl.secondsToTarget();
 			if (Math.abs(rem) <= ctrl.window().width() * 0.025) {
 				borderColor = 0xFF55FF55;

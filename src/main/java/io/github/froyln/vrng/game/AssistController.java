@@ -81,7 +81,8 @@ public final class AssistController {
 	private Targets.Objective objective;
 
 	// Sound collection & cracking
-	private int soundCursor;
+	private long soundCursor;
+	private long lastClickSoundTick;
 	private final List<GameClock.SoundRecord> bufferedSounds = new ArrayList<>();
 	private final List<Long> crackTicks = new ArrayList<>();
 	private final List<Float> crackPitches = new ArrayList<>();
@@ -95,14 +96,18 @@ public final class AssistController {
 	private int lastBeatPlayed = -1;
 	private long closeSeqAtCountdown;
 	private long serverCloseSeqAtCountdown;
+	private long serverInteractSeqAtClose;
 
 	// Post-close miss detection & reopen recovery
 	private boolean closeHit;
+	private boolean serverCloseConfirmed;
 	private long actualCloseTick;
 	private long missDeltaTicks;
 	private int resetTicksRemainingAtClose;
 	private long generateTargetTick;
 	private double lastErrorMs;
+	private List<Simulator> simsAtCloseSnapshot;
+	private long simsAtCloseTick;
 
 	public AssistController(AssistConfig config, TimingCalibration calibration) {
 		this.config = config;
@@ -173,7 +178,8 @@ public final class AssistController {
 		this.villager = v;
 		this.site = new double[]{v.x, v.y, v.z};
 		this.profession = v.getProfession();
-		this.soundCursor = GameClock.sounds.size();
+		this.soundCursor = GameClock.soundTotalCount();
+		this.lastClickSoundTick = 0L;
 		this.phase = Phase.WAIT_GUI;
 		this.headline = "Open villager trade GUI";
 		this.detail = "Target: " + config.target;
@@ -216,10 +222,14 @@ public final class AssistController {
 		targetCenterNs = 0L;
 		lastBeatPlayed = -1;
 		closeHit = false;
+		serverCloseConfirmed = false;
 		actualCloseTick = -1L;
 		missDeltaTicks = 0L;
 		resetTicksRemainingAtClose = 40;
 		generateTargetTick = -1L;
+		simsAtCloseSnapshot = null;
+		simsAtCloseTick = 0L;
+		lastClickSoundTick = 0L;
 	}
 
 	public void tick(Minecraft mc) {
@@ -279,7 +289,8 @@ public final class AssistController {
 		}
 		career = info[0];
 		level = info[1];
-		soundCursor = GameClock.sounds.size();
+		soundCursor = GameClock.soundTotalCount();
+		lastClickSoundTick = 0L;
 		phase = Phase.COLLECT_SOUNDS;
 		headline = "Click payment item in/out (~1.5s apart)";
 		detail = "Sounds: 0 / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
@@ -312,6 +323,7 @@ public final class AssistController {
 				}
 				crackTicks.add(s.serverTick);
 				crackPitches.add(s.pitch);
+				lastClickSoundTick = s.serverTick;
 				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
 					launchCrack(mc);
 				}
@@ -327,9 +339,12 @@ public final class AssistController {
 			} else {
 				headline = "Click payment item in/out (~1.5s apart)";
 				detail = "Sounds: " + crackTicks.size() + " / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
-				subDetail = "Wait ~1.5s between clicks so the villager makes a sound each time.";
+				subDetail = clickCooldownHint();
 			}
 		} else {
+			for (GameClock.SoundRecord s : fresh) {
+				if (s.isTradeOrClick() && s.serverTick > 0L) lastClickSoundTick = s.serverTick;
+			}
 			feedTrackerSounds(fresh, false);
 			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
@@ -363,9 +378,16 @@ public final class AssistController {
 			} else {
 				headline = "Seed cracked! Keep clicking (~1.5s apart)";
 				detail = "Narrowing state: " + tracker.size() + " hypotheses left";
-				subDetail = "Usually takes 4-8 more clicks to lock onto 1 state.";
+				subDetail = clickCooldownHint();
 			}
 		}
+	}
+
+	private String clickCooldownHint() {
+		if (lastClickSoundTick <= 0L) return "READY — click payment item in/out now.";
+		long rem = (lastClickSoundTick + Crack.MIN_GAP) - GameClock.currentTick();
+		if (rem <= 0L) return "READY — click payment item now!";
+		return String.format("Wait %.1fs before next click...", rem / 20.0);
 	}
 
 	private void launchCrack(Minecraft mc) {
@@ -504,22 +526,34 @@ public final class AssistController {
 		lastBeatPlayed = -1;
 		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
 		serverCloseSeqAtCountdown = GameClock.lastServerCloseSeq;
-		updateTargetCenterNs();
+		updateTargetCenterNs(mc);
 		chat(mc, "Plan found! " + window + " — press ESC on GO!");
 	}
 
-	private void updateTargetCenterNs() {
+	private void updateTargetCenterNs(Minecraft mc) {
 		if (window == null || cueLocked) return;
 		// To be processed on tick T, the close packet must be sent during tick T-1.
 		// Window [first..last] corresponds to send interval [start(first-1), start(last)].
-		long startNs = GameClock.startTimeNs(window.first - 1L);
-		long endNs = GameClock.startTimeNs(window.last);
+		long rttNs = GameClock.remote ? remotePingMs(mc) * 1_000_000L : 0L;
+		long startNs = GameClock.startTimeNs(window.first - 1L) - rttNs;
+		long endNs = GameClock.startTimeNs(window.last) - rttNs;
 		long center = startNs + (endNs - startNs) / 2L;
 		long send = tickPhase.nearestTick(center);
 		aimSendNs = send >= startNs && send <= endNs ? send : 0L;
 		// The key must go down during the client tick before the aimed one: aim at its middle.
 		long press = aimSendNs != 0L ? aimSendNs - 25_000_000L : center;
 		targetCenterNs = press - Math.round(calibration.biasMs() * 1_000_000.0);
+	}
+
+	private static long remotePingMs(Minecraft mc) {
+		try {
+			if (mc.getNetworkHandler() != null && mc.player != null) {
+				net.minecraft.client.network.PlayerInfo info = mc.getNetworkHandler().getOnlinePlayer(mc.player.getUuid());
+				if (info != null && info.getPing() > 0) return Math.min(250L, info.getPing());
+			}
+		} catch (Throwable ignored) {
+		}
+		return 0L;
 	}
 
 	/** Swaps between the soonest and the widest window, before the countdown audio starts. */
@@ -530,7 +564,7 @@ public final class AssistController {
 			return;
 		}
 		window = window.alternative;
-		updateTargetCenterNs();
+		updateTargetCenterNs(mc);
 		chat(mc, "Now aiming: " + window);
 	}
 
@@ -548,7 +582,7 @@ public final class AssistController {
 		}
 
 		// Recompute targetCenterNs each tick to track any minor clock drift
-		updateTargetCenterNs();
+		updateTargetCenterNs(mc);
 		long now = System.nanoTime();
 		double remSec = (targetCenterNs - now) / 1_000_000_000.0;
 		long remTicks = window.first - GameClock.currentTick();
@@ -603,17 +637,19 @@ public final class AssistController {
 			double residual = (pressNs - aimSendNs) / 1_000_000.0;
 			if (Math.abs(residual) <= 350.0) calibration.recordResidualMs(residual);
 			lastErrorMs = residual;
-		} else {
-			calibration.recordErrorMs(lastErrorMs);
+		} else if (Math.abs(lastErrorMs) <= 350.0) {
+			calibration.recordResidualMs(lastErrorMs);
 		}
 		config.calibrationSamples = calibration.serialize();
 		config.save();
 
 		long closeTick;
+		serverCloseConfirmed = false;
 		if (!GameClock.remote) {
 			// Integrated server: exact tick when ServerPlayNetworkHandler processed the close!
 			if (GameClock.lastServerCloseSeq != serverCloseSeqAtCountdown && GameClock.lastServerCloseTick > 0) {
 				closeTick = GameClock.lastServerCloseTick;
+				serverCloseConfirmed = true;
 			} else {
 				closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
 			}
@@ -621,20 +657,26 @@ public final class AssistController {
 			closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
 		}
 
-		boolean hit = window.contains(closeTick);
-		if (!hit && tracker != null && tracker.size() > 0) {
-			// Maybe they landed on a nearby tick that ALSO produces a wanted offer!
-			List<Offer> alt = Planner.outcomeAt(tracker.sims(), closeTick);
-			if (alt != null && Targets.chosen(alt, objective, initialOffers) != null) {
-				hit = true;
-			}
-		}
-		long delta = 0L;
-		if (!hit) {
-			delta = closeTick < window.first ? (closeTick - window.first) : (closeTick - window.last);
-		}
+		boolean hit = evaluateCloseHit(closeTick);
+		long delta = closeDelta(closeTick, hit);
 		logClose(closeTick, hit);
 		enterPostClose(mc, closeTick, hit, delta);
+	}
+
+	private boolean evaluateCloseHit(long closeTick) {
+		if (window != null && window.contains(closeTick)) return true;
+		List<Simulator> sims = simsAtCloseSnapshot != null ? simsAtCloseSnapshot
+				: (tracker != null ? tracker.sims() : null);
+		if (sims != null && !sims.isEmpty()) {
+			List<Offer> alt = Planner.outcomeAt(sims, closeTick);
+			if (alt != null && Targets.chosen(alt, objective, initialOffers) != null) return true;
+		}
+		return false;
+	}
+
+	private long closeDelta(long closeTick, boolean hit) {
+		if (hit || window == null) return 0L;
+		return closeTick < window.first ? (closeTick - window.first) : (closeTick - window.last);
 	}
 
 	/** One line per attempt, to compare the aimed window with what happened. */
@@ -654,10 +696,15 @@ public final class AssistController {
 		closeHit = hit;
 		actualCloseTick = closeTick;
 		missDeltaTicks = delta;
+		serverInteractSeqAtClose = GameClock.lastServerInteractSeq;
 
-		// Record CLOSE in tracker so if they reopen we know the exact remaining resetTimer!
+		// Snapshot tracker before CLOSE so if the integrated server confirms a different
+		// exact tick 1 tick later, we can re-anchor cleanly with zero drift.
 		resetTicksRemainingAtClose = 40;
 		if (tracker != null && tracker.size() > 0) {
+			simsAtCloseSnapshot = new ArrayList<>();
+			for (Simulator s : tracker.sims()) simsAtCloseSnapshot.add(s.copy());
+			simsAtCloseTick = tracker.now();
 			resetTicksRemainingAtClose = Math.max(1, tracker.sims().get(0).resetTimer);
 			long[] closeCands = GameClock.remote
 					? new long[]{closeTick - 1L, closeTick, closeTick + 1L}
@@ -665,7 +712,10 @@ public final class AssistController {
 			tracker.addEvent(Tracker.CLOSE, closeCands, Float.NaN);
 		}
 		generateTargetTick = closeTick + resetTicksRemainingAtClose;
+		applyPostCloseBanner(mc, closeTick, hit, delta);
+	}
 
+	private void applyPostCloseBanner(Minecraft mc, long closeTick, boolean hit, long delta) {
 		if (hit) {
 			try {
 				mc.getSoundManager().play(SimpleSoundInstance.of(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.2f));
@@ -686,6 +736,28 @@ public final class AssistController {
 	}
 
 	private void tickPostClose(Minecraft mc) {
+		// In singleplayer, the integrated server processes CloseInventoryMenuC2SPacket on the
+		// server tick right after the client sends it. Reconcile if it differed from our estimate!
+		if (!GameClock.remote && !serverCloseConfirmed
+				&& GameClock.lastServerCloseSeq != serverCloseSeqAtCountdown
+				&& GameClock.lastServerCloseTick > 0L) {
+			serverCloseConfirmed = true;
+			long exact = GameClock.lastServerCloseTick;
+			if (exact != actualCloseTick) {
+				actualCloseTick = exact;
+				closeHit = evaluateCloseHit(exact);
+				missDeltaTicks = closeDelta(exact, closeHit);
+				generateTargetTick = exact + resetTicksRemainingAtClose;
+				if (simsAtCloseSnapshot != null && !simsAtCloseSnapshot.isEmpty()) {
+					List<Simulator> rebuilt = new ArrayList<>();
+					for (Simulator s : simsAtCloseSnapshot) rebuilt.add(s.copy());
+					tracker = new Tracker(rebuilt, simsAtCloseTick, 0, 0);
+					tracker.addEvent(Tracker.CLOSE, new long[]{exact}, Float.NaN);
+				}
+				applyPostCloseBanner(mc, exact, closeHit, missDeltaTicks);
+			}
+		}
+
 		// Keep feeding ambient sounds
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
@@ -699,7 +771,11 @@ public final class AssistController {
 		// Did the player reopen the trade GUI in time to save a miss?
 		if (!closeHit && (mc.screen instanceof VillagerScreen)) {
 			if (nowTick < generateTargetTick - 1L && tracker != null && tracker.size() > 0) {
-				long reopenTick = nowTick;
+				long reopenTick = (!GameClock.remote
+						&& GameClock.lastServerInteractSeq != serverInteractSeqAtClose
+						&& GameClock.lastServerInteractTick >= actualCloseTick)
+						? GameClock.lastServerInteractTick
+						: nowTick;
 				long[] openCands = GameClock.remote
 						? new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L}
 						: new long[]{reopenTick};
@@ -764,14 +840,10 @@ public final class AssistController {
 	}
 
 	private List<GameClock.SoundRecord> drainNearSounds() {
+		long[] next = new long[1];
+		List<GameClock.SoundRecord> copy = GameClock.soundsSince(soundCursor, next);
+		soundCursor = next[0];
 		List<GameClock.SoundRecord> out = new ArrayList<>();
-		List<GameClock.SoundRecord> copy;
-		synchronized (GameClock.sounds) {
-			int total = GameClock.sounds.size();
-			if (soundCursor > total) soundCursor = total;
-			copy = new ArrayList<>(GameClock.sounds.subList(soundCursor, total));
-			soundCursor = total;
-		}
 		for (GameClock.SoundRecord s : copy) {
 			double dx = s.x - site[0], dy = s.y - site[1], dz = s.z - site[2];
 			if (dx * dx + dy * dy + dz * dz < 6.25) out.add(s);

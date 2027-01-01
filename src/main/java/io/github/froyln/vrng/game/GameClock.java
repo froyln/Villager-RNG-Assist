@@ -51,6 +51,10 @@ public final class GameClock {
 	public static volatile long lastServerCloseTick = -1L;
 	public static volatile long lastServerCloseSeq = 0L;
 
+	/** Exact server tick when the integrated server processed PlayerInteractEntityC2SPacket. */
+	public static volatile long lastServerInteractTick = -1L;
+	public static volatile long lastServerInteractSeq = 0L;
+
 	/** Client-side send timestamps for close & interact packets (works in SP and MP). */
 	public static volatile long lastClientCloseNs = 0L;
 	public static volatile long lastClientCloseEstTick = -1L;
@@ -62,18 +66,24 @@ public final class GameClock {
 	public static volatile int lastClickSlot = -1;
 	public static volatile long lastClickNs = 0L;
 
-	public static final List<SoundRecord> sounds = Collections.synchronizedList(new ArrayList<>());
+	private static final List<SoundRecord> sounds = new ArrayList<>();
+	private static long soundBaseIndex = 0L;
 
 	private GameClock() {
 	}
 
 	public static void clear() {
-		sounds.clear();
+		synchronized (sounds) {
+			sounds.clear();
+			soundBaseIndex = 0L;
+		}
 		serverTick = 0L;
 		remote = false;
 		RemoteClock.clear();
 		lastServerCloseTick = -1L;
 		lastServerCloseSeq = 0L;
+		lastServerInteractTick = -1L;
+		lastServerInteractSeq = 0L;
 		lastClientCloseNs = 0L;
 		lastClientCloseEstTick = -1L;
 		lastClientCloseSeq = 0L;
@@ -97,6 +107,12 @@ public final class GameClock {
 		lastServerCloseSeq++;
 	}
 
+	/** Called at HEAD of ServerPlayNetworkHandler.handleInteractEntity() on the server thread. */
+	public static void onIntegratedServerInteractEntity() {
+		lastServerInteractTick = serverTick;
+		lastServerInteractSeq++;
+	}
+
 	/** Called on the Netty thread when WorldTimeS2CPacket arrives on the client. */
 	public static void onWorldTimePacket(long totalWorldTime, boolean isLocal, long nowNs) {
 		if (!isLocal) {
@@ -113,11 +129,31 @@ public final class GameClock {
 				|| path.endsWith(".yes") || path.endsWith(".no"))) return;
 		if (!isLocal) remote = true;
 		long tick = serverTickAt(nowNs);
-		sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
-		if (sounds.size() > 4096) {
-			synchronized (sounds) {
-				if (sounds.size() > 4096) sounds.subList(0, 1024).clear();
+		synchronized (sounds) {
+			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
+			if (sounds.size() > 4096) {
+				sounds.subList(0, 1024).clear();
+				soundBaseIndex += 1024L;
 			}
+		}
+	}
+
+	/** Monotonic total count of villager sounds recorded since connect. */
+	public static long soundTotalCount() {
+		synchronized (sounds) {
+			return soundBaseIndex + sounds.size();
+		}
+	}
+
+	/** Returns all sounds from monotonic index {@code cursor} onward, and writes the new cursor into {@code nextCursor[0]}. */
+	public static List<SoundRecord> soundsSince(long cursor, long[] nextCursor) {
+		synchronized (sounds) {
+			long total = soundBaseIndex + sounds.size();
+			nextCursor[0] = total;
+			long start = Math.max(cursor, soundBaseIndex);
+			if (start >= total) return Collections.emptyList();
+			int from = (int) (start - soundBaseIndex);
+			return new ArrayList<>(sounds.subList(from, sounds.size()));
 		}
 	}
 
