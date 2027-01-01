@@ -981,43 +981,46 @@ public final class AssistController {
 
 		long nowTick = GameClock.currentTick();
 
-		// Did the player reopen the trade GUI in time to save a miss?
-		if (!closeHit && (mc.screen instanceof VillagerScreen)) {
-			if (nowTick < generateTargetTick - 1L && tracker != null && tracker.size() > 0) {
-				long reopenTick = GameClock.lastClientInteractEstTick >= actualCloseTick
-						? GameClock.lastClientInteractEstTick
-						: nowTick;
-				long[] openCands = new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L};
-				tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
-				tracker.advanceTo(reopenTick + 1L);
+		// Did the player reopen the trade GUI before the 40-tick reset finished?
+		// - On a MISS: intentional save! Pause reset and re-plan a new window.
+		// - On a HIT: accidental early reopen! Pause reset and re-plan so the level isn't wasted.
+		if (mc.screen instanceof VillagerScreen && nowTick < generateTargetTick - 1L
+				&& tracker != null && tracker.size() > 0) {
+			long reopenTick = GameClock.lastClientInteractEstTick >= actualCloseTick
+					? GameClock.lastClientInteractEstTick
+					: nowTick;
+			long[] openCands = new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L};
+			tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
+			tracker.advanceTo(reopenTick + 1L);
 
-				boolean stillPending = false;
-				int rem = 0;
-				for (Simulator s : tracker.sims()) {
-					if (s.needsInit && s.resetTimer > 0) {
-						stillPending = true;
-						rem = s.resetTimer;
-						break;
-					}
+			boolean stillPending = false;
+			int rem = 0;
+			for (Simulator s : tracker.sims()) {
+				if (s.needsInit && s.resetTimer > 0) {
+					stillPending = true;
+					rem = s.resetTimer;
+					break;
 				}
-				if (stillPending) {
-					tradeUnlockedReset = true;
-					lastKnownResetTimer = rem;
+			}
+			if (stillPending) {
+				tradeUnlockedReset = true;
+				lastKnownResetTimer = rem;
+				if (!closeHit) {
 					config.reopenSaves++;
 					config.save();
-					PracticeMode.playBeep(mc, 1.4f);
-					chat(mc, "SAVED! Reset paused with " + rem + " ticks left — searching for a new window!");
-					if (tracker.unique()) {
-						startPlanning(mc);
-					} else {
-						// In multiplayer, narrow the 2-3 forks with a quick click then replan
-						phase = Phase.COLLECT_SOUNDS;
-						headline = "SAVED! Click payment item once or twice to re-lock";
-						detail = "Hypotheses: " + tracker.size() + " | Reset paused (" + rem + "t left)";
-						subDetail = "Will re-plan automatically once locked.";
-					}
-					return;
 				}
+				PracticeMode.playBeep(mc, 1.4f);
+				chat(mc, (closeHit ? "Reopened early! " : "SAVED! ")
+						+ "Reset paused with " + rem + " ticks left — planning a new window!");
+				if (tracker.unique()) {
+					startPlanning(mc);
+				} else {
+					phase = Phase.COLLECT_SOUNDS;
+					headline = (closeHit ? "Reopened early! " : "SAVED! ") + "Click payment item to re-lock";
+					detail = "Hypotheses: " + tracker.size() + " | Reset paused (" + rem + "t left)";
+					subDetail = "Will re-plan automatically once locked.";
+				}
+				return;
 			}
 		}
 
