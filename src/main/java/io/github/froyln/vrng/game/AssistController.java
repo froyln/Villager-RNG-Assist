@@ -906,7 +906,8 @@ public final class AssistController {
 		List<GameClock.SoundRecord> out = new ArrayList<>();
 		for (GameClock.SoundRecord s : copy) {
 			double dx = s.x - site[0], dy = s.y - site[1], dz = s.z - site[2];
-			if (dx * dx + dy * dy + dz * dz < 6.25) out.add(s);
+			// Tight 0.85-block radius prevents neighboring villagers in trading halls from poisoning the tracker.
+			if (dx * dx + dy * dy + dz * dz < 0.72) out.add(s);
 		}
 		return out;
 	}
@@ -981,15 +982,26 @@ public final class AssistController {
 	}
 
 	private static VillagerEntity nearestVillager(Minecraft mc, double maxDist) {
+		double maxSq = maxDist * maxDist;
+		// Prefer the adult villager directly under the player's crosshair (essential in trading halls).
+		if (mc.crosshairTarget != null && mc.crosshairTarget.entity instanceof VillagerEntity) {
+			VillagerEntity looked = (VillagerEntity) mc.crosshairTarget.entity;
+			if (!looked.isBaby()) {
+				double dx = looked.x - mc.player.x, dy = looked.y - mc.player.y, dz = looked.z - mc.player.z;
+				if (dx * dx + dy * dy + dz * dz <= maxSq) return looked;
+			}
+		}
 		VillagerEntity best = null;
-		double bestSq = maxDist * maxDist;
+		double bestSq = maxSq;
 		for (Entity e : mc.world.entities) {
 			if (!(e instanceof VillagerEntity)) continue;
-			double dx = e.x - mc.player.x, dy = e.y - mc.player.y, dz = e.z - mc.player.z;
+			VillagerEntity v = (VillagerEntity) e;
+			if (v.isBaby()) continue;
+			double dx = v.x - mc.player.x, dy = v.y - mc.player.y, dz = v.z - mc.player.z;
 			double d = dx * dx + dy * dy + dz * dz;
 			if (d < bestSq) {
 				bestSq = d;
-				best = (VillagerEntity) e;
+				best = v;
 			}
 		}
 		return best;
