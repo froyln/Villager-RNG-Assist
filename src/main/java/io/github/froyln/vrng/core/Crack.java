@@ -1,0 +1,60 @@
+package io.github.froyln.vrng.core;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Turns a run of observed click pitches into the initial set of villager hypotheses. */
+public final class Crack {
+	/** Number of click sounds fed to the lattice cracker. */
+	public static final int CRACK_SOUNDS = 6;
+	/** Minimum and maximum tick gap between click sounds that the cracker accepts. */
+	public static final int MIN_GAP = 21, MAX_GAP = 75;
+
+	private Crack() {
+	}
+
+	/**
+	 * Cracks the RNG from click sounds.
+	 *
+	 * @param ticks   server ticks of the click sounds (ascending, gaps in [MIN_GAP, MAX_GAP])
+	 * @param pitches exact pitches
+	 * @return states right after the last click (before the villager update of its tick)
+	 */
+	public static Set<Long> seeds(long[] ticks, float[] pitches) {
+		Set<Long> s = new LinkedHashSet<>(Cracker.crack(ticks, pitches, 2, 5));
+		if (s.isEmpty()) s.addAll(Cracker.crack(ticks, pitches, 2, 7));
+		return s;
+	}
+
+	/**
+	 * Expands seeds into full simulator hypotheses (sound timer, AI tick phase, look task
+	 * timer and random tick divider are unknown). The GUI must be open (trading).
+	 */
+	public static List<Simulator> hypotheses(Set<Long> seeds, long tick, Simulator context) {
+		List<Simulator> out = new ArrayList<>();
+		for (long seed : seeds) {
+			for (int phase = 0; phase < 3; ++phase) {
+				for (int lk = -1; lk <= 79; ++lk) {
+					for (int divider = 1; divider < 120; ++divider) {
+						Simulator sim = context.copy();
+						sim.seed = seed & Lcg.MASK;
+						sim.ls = -80;
+						sim.tc = phase;
+						sim.lookActive = lk >= 0;
+						sim.look = Math.max(lk, 0);
+						sim.randomTickDivider = divider;
+						sim.watchingPlayer = false;
+						sim.watchingEntity = false;
+						sim.trading = true;
+						sim.lost = false;
+						sim.now = tick;
+						out.add(sim);
+					}
+				}
+			}
+		}
+		return out;
+	}
+}

@@ -1,0 +1,810 @@
+package io.github.froyln.vrng.game;
+
+import io.github.froyln.vrng.core.Crack;
+import io.github.froyln.vrng.core.Offer;
+import io.github.froyln.vrng.core.Planner;
+import io.github.froyln.vrng.core.Simulator;
+import io.github.froyln.vrng.core.Targets;
+import io.github.froyln.vrng.core.TimingCalibration;
+import io.github.froyln.vrng.core.Tracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screen.inventory.menu.VillagerScreen;
+import net.minecraft.client.sound.instance.SimpleSoundInstance;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.living.mob.passive.VillagerEntity;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.LiteralText;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.village.trade.TradeOffer;
+import net.minecraft.world.village.trade.TradeOffers;
+import net.minecraft.world.village.trade.Trader;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Human-assisted Villager RNG state machine.
+ *
+ * <p>NEVER clicks slots, NEVER sends packets, NEVER opens/closes GUIs. It only listens
+ * to villager sound packets, cracks/tracks the RNG, and coaches the player on when to
+ * press Esc (with automatic miss detection and reopen recovery).
+ */
+public final class AssistController {
+	public enum Phase {
+		IDLE,
+		WAIT_GUI,
+		COLLECT_SOUNDS,
+		WAIT_TRADE,
+		PLANNING,
+		COUNTDOWN,
+		POST_CLOSE,
+		DONE
+	}
+
+	private static final long BEAT_NS = 500_000_000L;
+
+	private final AssistConfig config;
+	private final TimingCalibration calibration;
+	private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "vrng-worker");
+		t.setDaemon(true);
+		return t;
+	});
+
+	private volatile Phase phase = Phase.IDLE;
+	private volatile String headline = "";
+	private volatile String detail = "";
+	private volatile String subDetail = "";
+	private final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+	private VillagerEntity villager;
+	private double[] site;
+	private int profession;
+	private int career, level;
+	private List<Offer> initialOffers = new ArrayList<>();
+	private int disabledOffers, toolUses, maxTradeUses = 7;
+	private Targets.Objective objective;
+
+	// Sound collection & cracking
+	private int soundCursor;
+	private final List<GameClock.SoundRecord> bufferedSounds = new ArrayList<>();
+	private final List<Long> crackTicks = new ArrayList<>();
+	private final List<Float> crackPitches = new ArrayList<>();
+	private volatile boolean cracking;
+	private volatile Set<Long> crackedSeeds;
+	private volatile long crackedOriginTick;
+	private Tracker tracker;
+
+	// Planning & countdown
+	private volatile boolean searching;
+	private volatile Planner.Window window;
+	private long targetCenterNs;
+	private int lastBeatPlayed = -1;
+	private long closeSeqAtCountdown;
+	private long serverCloseSeqAtCountdown;
+
+	// Post-close miss detection & reopen recovery
+	private boolean closeHit;
+	private long actualCloseTick;
+	private long missDeltaTicks;
+	private int resetTicksRemainingAtClose;
+	private long generateTargetTick;
+	private double lastErrorMs;
+
+	public AssistController(AssistConfig config, TimingCalibration calibration) {
+		this.config = config;
+		this.calibration = calibration;
+	}
+
+	public Phase phase() {
+		return phase;
+	}
+
+	public boolean isActive() {
+		return phase != Phase.IDLE;
+	}
+
+	public String headline() {
+		return headline;
+	}
+
+	public String detail() {
+		return detail;
+	}
+
+	public String subDetail() {
+		return subDetail;
+	}
+
+	public Planner.Window window() {
+		return window;
+	}
+
+	public boolean isCloseHit() {
+		return closeHit;
+	}
+
+	public long missDeltaTicks() {
+		return missDeltaTicks;
+	}
+
+	public double secondsToTarget() {
+		if (phase != Phase.COUNTDOWN || targetCenterNs == 0L) return 0.0;
+		return (targetCenterNs - System.nanoTime()) / 1_000_000_000.0;
+	}
+
+	public double secondsUntilGenerate() {
+		if (phase != Phase.POST_CLOSE) return 0.0;
+		long now = GameClock.currentTick();
+		return Math.max(0.0, (generateTargetTick - now) / 20.0);
+	}
+
+	public void start(Minecraft mc) {
+		if (mc.world == null || mc.player == null) return;
+		if (!GameClock.ready()) {
+			chat(mc, "Server tick clock not ready yet — wait 2 seconds and press F7 again.");
+			return;
+		}
+		try {
+			this.objective = Targets.parse(config.target);
+		} catch (IllegalArgumentException e) {
+			chat(mc, "Invalid target in config: " + e.getMessage());
+			return;
+		}
+		VillagerEntity v = nearestVillager(mc, 4.5);
+		if (v == null) {
+			chat(mc, "No villager within 4.5 blocks. Stand next to a villager and press F7.");
+			return;
+		}
+		resetState();
+		this.villager = v;
+		this.site = new double[]{v.x, v.y, v.z};
+		this.profession = v.getProfession();
+		this.soundCursor = GameClock.sounds.size();
+		this.phase = Phase.WAIT_GUI;
+		this.headline = "Open villager trade GUI";
+		this.detail = "Target: " + config.target;
+		this.subDetail = "Select the LAST trade and put payment items in the slots.";
+		chat(mc, "Started! Target: " + config.target + " (min window: " + config.minWindowTicks + " ticks)");
+	}
+
+	public void stop(Minecraft mc) {
+		cancelled.set(true);
+		phase = Phase.IDLE;
+		headline = "";
+		detail = "";
+		subDetail = "";
+		if (mc != null) chat(mc, "Stopped.");
+	}
+
+	public void onDisconnect() {
+		cancelled.set(true);
+		phase = Phase.IDLE;
+	}
+
+	private void resetState() {
+		cancelled.set(false);
+		bufferedSounds.clear();
+		crackTicks.clear();
+		crackPitches.clear();
+		cracking = false;
+		crackedSeeds = null;
+		crackedOriginTick = 0L;
+		tracker = null;
+		searching = false;
+		window = null;
+		targetCenterNs = 0L;
+		lastBeatPlayed = -1;
+		closeHit = false;
+		actualCloseTick = -1L;
+		missDeltaTicks = 0L;
+		resetTicksRemainingAtClose = 40;
+		generateTargetTick = -1L;
+	}
+
+	public void tick(Minecraft mc) {
+		if (phase == Phase.IDLE) return;
+		if (mc.world == null || mc.player == null || villager == null) {
+			stop(mc);
+			return;
+		}
+		// Keep villager site updated slightly in case it nudges
+		site[0] = villager.x;
+		site[1] = villager.y;
+		site[2] = villager.z;
+
+		switch (phase) {
+			case WAIT_GUI:
+				tickWaitGui(mc);
+				break;
+			case COLLECT_SOUNDS:
+				tickCollectSounds(mc);
+				break;
+			case WAIT_TRADE:
+				tickWaitTrade(mc);
+				break;
+			case PLANNING:
+				tickPlanning(mc);
+				break;
+			case COUNTDOWN:
+				tickCountdown(mc);
+				break;
+			case POST_CLOSE:
+				tickPostClose(mc);
+				break;
+			case DONE:
+				tickDone(mc);
+				break;
+			default:
+				break;
+		}
+	}
+
+	private void tickWaitGui(Minecraft mc) {
+		if (!(mc.screen instanceof VillagerScreen)) return;
+		List<Offer> current = readOffers(mc);
+		if (current.isEmpty()) return;
+		if (Targets.chosen(current, objective, new ArrayList<>()) != null) {
+			chat(mc, "Target offer is ALREADY available on this villager!");
+			phase = Phase.IDLE;
+			return;
+		}
+		initialOffers = current;
+		int[] info = VanillaTradeGen.detectCareer(profession, current);
+		career = info[0];
+		level = info[1];
+		soundCursor = GameClock.sounds.size();
+		phase = Phase.COLLECT_SOUNDS;
+		headline = "Click payment item in/out (~1.5s apart)";
+		detail = "Sounds: 0 / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
+		subDetail = "Take your time — you do NOT need exact timing here.";
+	}
+
+	private void tickCollectSounds(Minecraft mc) {
+		if (!(mc.screen instanceof VillagerScreen)) {
+			headline = "GUI closed — reopen villager to continue";
+			detail = "Or press F7 to restart.";
+			return;
+		}
+		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		if (tracker == null) {
+			for (GameClock.SoundRecord s : fresh) {
+				if (cracking) {
+					bufferedSounds.add(s);
+					continue;
+				}
+				if (s.isAmbient()) continue;
+				if (!s.isTradeOrClick()) continue;
+				if (s.serverTick <= 0L) continue;
+				if (!crackTicks.isEmpty()) {
+					long gap = s.serverTick - crackTicks.get(crackTicks.size() - 1);
+					if (gap < Crack.MIN_GAP) continue;
+					if (gap > Crack.MAX_GAP) {
+						crackTicks.clear();
+						crackPitches.clear();
+					}
+				}
+				crackTicks.add(s.serverTick);
+				crackPitches.add(s.pitch);
+				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
+					launchCrack(mc);
+				}
+			}
+			if (crackedSeeds != null) {
+				finishCrack(mc);
+				return;
+			}
+			if (cracking) {
+				headline = "Cracking RNG seed...";
+				detail = "Keep clicking slowly (~1.5s apart) to narrow state";
+				subDetail = "Buffered extra sounds: " + bufferedSounds.size();
+			} else {
+				headline = "Click payment item in/out (~1.5s apart)";
+				detail = "Sounds: " + crackTicks.size() + " / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
+				subDetail = "Wait ~1.5s between clicks so the villager makes a sound each time.";
+			}
+		} else {
+			feedTrackerSounds(fresh, false);
+			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+			if (tracker.size() == 0) {
+				chat(mc, "Lost RNG sync while narrowing — restarting sound collection.");
+				tracker = null;
+				crackTicks.clear();
+				crackPitches.clear();
+				bufferedSounds.clear();
+				return;
+			}
+			if (tracker.unique()) {
+				boolean alreadyUnlocked = false;
+				for (Simulator s : tracker.sims()) {
+					if (s.needsInit && s.resetTimer > 0) {
+						alreadyUnlocked = true;
+						break;
+					}
+				}
+				if (alreadyUnlocked) {
+					PracticeMode.playBeep(mc, 1.5f);
+					startPlanning(mc);
+				} else {
+					phase = Phase.WAIT_TRADE;
+					PracticeMode.playBeep(mc, 1.5f);
+					headline = "RNG LOCKED! Take the LAST trade NOW";
+					detail = "IMPORTANT: KEEP THE GUI OPEN after taking the trade!";
+					subDetail = "No timing needed yet — take the trade whenever you're ready.";
+				}
+			} else {
+				headline = "Seed cracked! Keep clicking (~1.5s apart)";
+				detail = "Narrowing state: " + tracker.size() + " hypotheses left";
+				subDetail = "Usually takes 4-8 more clicks to lock onto 1 state.";
+			}
+		}
+	}
+
+	private void launchCrack(Minecraft mc) {
+		cracking = true;
+		bufferedSounds.clear();
+		final long[] ticks = new long[crackTicks.size()];
+		final float[] pitches = new float[crackPitches.size()];
+		for (int i = 0; i < ticks.length; i++) {
+			ticks[i] = crackTicks.get(i);
+			pitches[i] = crackPitches.get(i);
+		}
+		final long origin = ticks[ticks.length - 1];
+		worker.submit(() -> {
+			if (cancelled.get()) return;
+			Set<Long> seeds = Crack.seeds(ticks, pitches);
+			if (cancelled.get()) return;
+			crackedOriginTick = origin;
+			crackedSeeds = seeds;
+			cracking = false;
+		});
+	}
+
+	private void finishCrack(Minecraft mc) {
+		Set<Long> seeds = crackedSeeds;
+		crackedSeeds = null;
+		if (seeds == null || seeds.isEmpty()) {
+			chat(mc, "Could not crack seed from those 6 sounds — keep clicking to collect 6 fresh ones.");
+			crackTicks.clear();
+			crackPitches.clear();
+			bufferedSounds.clear();
+			return;
+		}
+		Simulator ctx = buildContext(mc, crackedOriginTick);
+		List<Simulator> hyps = Crack.hypotheses(seeds, crackedOriginTick, ctx);
+		int tol = GameClock.remote ? 2 : 0;
+		tracker = new Tracker(hyps, crackedOriginTick, tol, 0);
+		feedTrackerSounds(bufferedSounds, false);
+		bufferedSounds.clear();
+		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		if (tracker.size() == 0) {
+			chat(mc, "Cracked " + seeds.size() + " seed(s) but state diverged — collecting fresh sounds.");
+			tracker = null;
+			crackTicks.clear();
+			crackPitches.clear();
+		} else {
+			chat(mc, "Cracked! " + tracker.size() + " state hypotheses — keep clicking ~1.5s apart.");
+		}
+	}
+
+	private void tickWaitTrade(Minecraft mc) {
+		if (!(mc.screen instanceof VillagerScreen)) {
+			headline = "GUI closed too early! Reopen villager";
+			detail = "Or press F7 to restart.";
+			return;
+		}
+		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		boolean tradeHeard = feedTrackerSounds(fresh, true);
+		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+		if (tracker.size() == 0) {
+			chat(mc, "Lost RNG sync during trade — press F7 to restart.");
+			phase = Phase.IDLE;
+			return;
+		}
+		if (tradeHeard) {
+			boolean anyNeedsInit = false;
+			for (Simulator s : tracker.sims()) {
+				if (s.needsInit && s.resetTimer > 0) {
+					anyNeedsInit = true;
+					break;
+				}
+			}
+			if (anyNeedsInit) {
+				startPlanning(mc);
+			} else {
+				headline = "Trade didn't unlock next level — trade ONCE MORE!";
+				detail = "Keep the GUI open after trading.";
+				subDetail = "Vanilla has a 20% chance on repeat uses; 1st use is 100%.";
+			}
+		}
+	}
+
+	private void startPlanning(Minecraft mc) {
+		phase = Phase.PLANNING;
+		searching = true;
+		window = null;
+		headline = "Searching for best close window...";
+		detail = "Target: " + config.target + " (prefer >= " + config.minWindowTicks + " ticks)";
+		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
+
+		final List<Simulator> snapshot = new ArrayList<>();
+		for (Simulator s : tracker.sims()) snapshot.add(s.copy());
+		// Give the player at least 4 seconds (80 ticks) of prep time before the window.
+		final long fromTick = Math.max(tracker.now() + 20L, GameClock.currentTick() + 80L);
+		final int horizon = config.horizonMinutes * 1200;
+		final int minWidth = config.minWindowTicks;
+		final List<Offer> currentCopy = new ArrayList<>(initialOffers);
+		final Targets.Objective obj = this.objective;
+
+		worker.submit(() -> {
+			Planner.Window found = Planner.search(snapshot, fromTick, horizon, obj, currentCopy, minWidth, cancelled::get);
+			if (cancelled.get()) return;
+			this.window = found;
+			this.searching = false;
+		});
+	}
+
+	private void tickPlanning(Minecraft mc) {
+		if (!(mc.screen instanceof VillagerScreen)) {
+			// Player closed early while planning
+			handleEarlyClose(mc);
+			return;
+		}
+		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		feedTrackerSounds(fresh, false);
+		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+		if (!searching) {
+			if (window == null) {
+				chat(mc, "No matching trade found within " + config.horizonMinutes + " minutes. Try adding more targets or increasing horizonMinutes.");
+				phase = Phase.IDLE;
+				return;
+			}
+			enterCountdown(mc);
+		}
+	}
+
+	private void enterCountdown(Minecraft mc) {
+		phase = Phase.COUNTDOWN;
+		lastBeatPlayed = -1;
+		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
+		serverCloseSeqAtCountdown = GameClock.lastServerCloseSeq;
+		updateTargetCenterNs();
+		chat(mc, "Plan found! " + window + " — press ESC on GO!");
+	}
+
+	private void updateTargetCenterNs() {
+		if (window == null) return;
+		// To be processed on tick T, the close packet must be sent during tick T-1.
+		// Window [first..last] corresponds to send interval [start(first-1), start(last)].
+		long startNs = GameClock.startTimeNs(window.first - 1L);
+		long endNs = GameClock.startTimeNs(window.last);
+		long rawCenter = startNs + (endNs - startNs) / 2L;
+		long biasNs = Math.round(calibration.biasMs() * 1_000_000.0);
+		targetCenterNs = rawCenter - biasNs;
+	}
+
+	private void tickCountdown(Minecraft mc) {
+		// Keep tracker synced with any ambient sounds while waiting
+		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		feedTrackerSounds(fresh, false);
+		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+		// Did the player close the GUI?
+		if (!(mc.screen instanceof VillagerScreen) || GameClock.lastClientCloseSeq != closeSeqAtCountdown) {
+			onPlayerClosedGui(mc);
+			return;
+		}
+
+		// Recompute targetCenterNs each tick to track any minor clock drift
+		updateTargetCenterNs();
+		long now = System.nanoTime();
+		double remSec = (targetCenterNs - now) / 1_000_000_000.0;
+		long remTicks = window.first - GameClock.currentTick();
+
+		// If the window already passed without closing, automatically search for the next one!
+		if (GameClock.currentTick() > window.last + 2L) {
+			chat(mc, "Window passed — searching for next window...");
+			startPlanning(mc);
+			return;
+		}
+
+		// 4-beat audio metronome: 3 (-1.5s), 2 (-1.0s), 1 (-0.5s), GO! (0.0s)
+		if (config.audioMetronome && remSec < 2.2) {
+			for (int b = 3; b >= 0; b--) {
+				long beatTime = targetCenterNs - b * BEAT_NS;
+				if (now >= beatTime && lastBeatPlayed != b && (lastBeatPlayed < 0 || b < lastBeatPlayed)) {
+					lastBeatPlayed = b;
+					PracticeMode.playBeep(mc, b == 0 ? 2.0f : 1.0f);
+					break;
+				}
+			}
+		}
+
+		int widthMs = window.width() * 50;
+		headline = String.format("PRESS ESC IN %.2f s (%d ticks)", Math.max(0.0, remSec), Math.max(0L, remTicks));
+		detail = "Window: " + window.width() + " tick" + (window.width() == 1 ? "" : "s") + " (" + widthMs + " ms) -> " + window.wanted;
+		subDetail = String.format("Calibration bias: %+.1f ms | F8 Practice | F9 Offset", calibration.biasMs());
+	}
+
+	private void handleEarlyClose(Minecraft mc) {
+		// Player closed during PLANNING; treat as a miss so they can reopen right away!
+		long closeTick = !GameClock.remote && GameClock.lastServerCloseTick > 0
+				? GameClock.lastServerCloseTick
+				: Math.max(tracker.now(), GameClock.currentTick());
+		enterPostClose(mc, closeTick, false, 0L);
+	}
+
+	private void onPlayerClosedGui(Minecraft mc) {
+		long pressNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
+		lastErrorMs = (pressNs - targetCenterNs) / 1_000_000.0;
+		calibration.recordErrorMs(lastErrorMs);
+
+		long closeTick;
+		if (!GameClock.remote) {
+			// Integrated server: exact tick when ServerPlayNetworkHandler processed the close!
+			if (GameClock.lastServerCloseSeq != serverCloseSeqAtCountdown && GameClock.lastServerCloseTick > 0) {
+				closeTick = GameClock.lastServerCloseTick;
+			} else {
+				closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
+			}
+		} else {
+			closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
+		}
+
+		boolean hit = window.contains(closeTick);
+		if (!hit && tracker != null && tracker.size() > 0) {
+			// Maybe they landed on a nearby tick that ALSO produces a wanted offer!
+			List<Offer> alt = Planner.outcomeAt(tracker.sims(), closeTick);
+			if (alt != null && Targets.chosen(alt, objective, initialOffers) != null) {
+				hit = true;
+			}
+		}
+		long delta = 0L;
+		if (!hit) {
+			delta = closeTick < window.first ? (closeTick - window.first) : (closeTick - window.last);
+		}
+		enterPostClose(mc, closeTick, hit, delta);
+	}
+
+	private void enterPostClose(Minecraft mc, long closeTick, boolean hit, long delta) {
+		phase = Phase.POST_CLOSE;
+		closeHit = hit;
+		actualCloseTick = closeTick;
+		missDeltaTicks = delta;
+
+		// Record CLOSE in tracker so if they reopen we know the exact remaining resetTimer!
+		resetTicksRemainingAtClose = 40;
+		if (tracker != null && tracker.size() > 0) {
+			resetTicksRemainingAtClose = Math.max(1, tracker.sims().get(0).resetTimer);
+			long[] closeCands = GameClock.remote
+					? new long[]{closeTick - 1L, closeTick, closeTick + 1L}
+					: new long[]{closeTick};
+			tracker.addEvent(Tracker.CLOSE, closeCands, Float.NaN);
+		}
+		generateTargetTick = closeTick + resetTicksRemainingAtClose;
+
+		if (hit) {
+			try {
+				mc.getSoundManager().play(SimpleSoundInstance.of(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.2f));
+			} catch (Throwable ignored) {
+			}
+			headline = String.format("HIT! (%+.0f ms) Keep GUI closed!", lastErrorMs);
+			detail = "New trades generating in 2.0s -> " + (window != null ? window.wanted : "");
+			subDetail = "Do NOT reopen until the countdown finishes.";
+			chat(mc, String.format("HIT on tick %d (%+.1f ms)! Keep GUI closed for 2 seconds.", closeTick, lastErrorMs));
+		} else {
+			PracticeMode.playBeep(mc, 0.5f);
+			String dir = delta < 0 ? (-delta) + "t EARLY" : delta + "t LATE";
+			headline = "MISSED (" + dir + ")! RIGHT-CLICK VILLAGER NOW!";
+			detail = "Reopen within 2.0s to PAUSE reset and try again without losing a level!";
+			subDetail = String.format("Press error: %+.1f ms (saved to calibration)", lastErrorMs);
+			chat(mc, String.format("MISSED (%s, %+.1f ms)! Right-click villager NOW to cancel!", dir, lastErrorMs));
+		}
+	}
+
+	private void tickPostClose(Minecraft mc) {
+		// Keep feeding ambient sounds
+		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		if (tracker != null) {
+			feedTrackerSounds(fresh, false);
+			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		}
+
+		long nowTick = GameClock.currentTick();
+
+		// Did the player reopen the trade GUI in time to save a miss?
+		if (!closeHit && (mc.screen instanceof VillagerScreen)) {
+			if (nowTick < generateTargetTick - 1L && tracker != null && tracker.size() > 0) {
+				long reopenTick = nowTick;
+				long[] openCands = GameClock.remote
+						? new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L}
+						: new long[]{reopenTick};
+				tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
+				tracker.advanceTo(reopenTick + 1L);
+
+				boolean stillPending = false;
+				int rem = 0;
+				for (Simulator s : tracker.sims()) {
+					if (s.needsInit && s.resetTimer > 0) {
+						stillPending = true;
+						rem = s.resetTimer;
+						break;
+					}
+				}
+				if (stillPending) {
+					PracticeMode.playBeep(mc, 1.4f);
+					chat(mc, "SAVED! Reset paused with " + rem + " ticks left — searching for a new window!");
+					if (tracker.unique()) {
+						startPlanning(mc);
+					} else {
+						// In multiplayer, narrow the 2-3 forks with a quick click then replan
+						phase = Phase.COLLECT_SOUNDS;
+						headline = "SAVED! Click payment item once or twice to re-lock";
+						detail = "Hypotheses: " + tracker.size() + " | Reset paused (" + rem + "t left)";
+						subDetail = "Will re-plan automatically once locked.";
+					}
+					return;
+				}
+			}
+		}
+
+		if (nowTick >= generateTargetTick + 3L) {
+			phase = Phase.DONE;
+			if (closeHit) {
+				headline = "DONE! Reopen villager to see your new trade!";
+				detail = "Expected: " + (window != null ? window.wanted : config.target);
+				subDetail = "Press F7 to dismiss or start another level.";
+				chat(mc, "New trades should be ready! Open the villager to check.");
+			} else {
+				headline = "Reset timer finished (missed window)";
+				detail = "Open villager to see what generated, or press F7 to try the next level.";
+				subDetail = "Tip: press F8 to practice the 4-beat rhythm!";
+			}
+		}
+	}
+
+	private void tickDone(Minecraft mc) {
+		if (mc.screen instanceof VillagerScreen) {
+			List<Offer> now = readOffers(mc);
+			if (now.size() > initialOffers.size()) {
+				List<Offer> added = now.subList(initialOffers.size(), now.size());
+				Offer got = Targets.chosen(added, objective, initialOffers);
+				if (got != null) {
+					chat(mc, "SUCCESS! Got: " + got);
+				} else {
+					chat(mc, "Generated: " + added);
+				}
+				phase = Phase.IDLE;
+			}
+		}
+	}
+
+	private List<GameClock.SoundRecord> drainNearSounds() {
+		List<GameClock.SoundRecord> out = new ArrayList<>();
+		List<GameClock.SoundRecord> copy;
+		synchronized (GameClock.sounds) {
+			int total = GameClock.sounds.size();
+			if (soundCursor > total) soundCursor = total;
+			copy = new ArrayList<>(GameClock.sounds.subList(soundCursor, total));
+			soundCursor = total;
+		}
+		for (GameClock.SoundRecord s : copy) {
+			double dx = s.x - site[0], dy = s.y - site[1], dz = s.z - site[2];
+			if (dx * dx + dy * dy + dz * dz < 6.25) out.add(s);
+		}
+		return out;
+	}
+
+	private boolean feedTrackerSounds(List<GameClock.SoundRecord> list, boolean allowTrade) {
+		boolean tradeHeard = false;
+		for (GameClock.SoundRecord s : list) {
+			if (s.serverTick <= 0L) continue;
+			if (s.isAmbient()) {
+				tracker.addAmbient(s.serverTick, s.pitch);
+				continue;
+			}
+			if (!s.isTradeOrClick()) continue;
+			long[] cands = GameClock.remote
+					? new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L}
+					: new long[]{s.serverTick};
+			boolean recentResultClick = allowTrade && s.isYes()
+					&& GameClock.lastClickSlot == 2
+					&& (s.arrivalNs - GameClock.lastClickNs) < 600_000_000L;
+			if (recentResultClick) {
+				tracker.addEvent(Tracker.TRADE, cands, s.pitch);
+				tradeHeard = true;
+			} else {
+				tracker.addEvent(Tracker.CLICK, cands, s.pitch);
+			}
+		}
+		return tradeHeard;
+	}
+
+	private Simulator buildContext(Minecraft mc, long originTick) {
+		Simulator ctx = new Simulator(0L, -80, 0, true, 40, 70);
+		ctx.profession = profession;
+		ctx.career = career;
+		ctx.level = level;
+		ctx.disabledOffers = disabledOffers;
+		ctx.toolUses = toolUses;
+		ctx.maxTradeUses = maxTradeUses;
+		long nowServer = GameClock.currentTick();
+		long worldTime = mc.world.getTimeOfDay();
+		ctx.worldTime = worldTime + (originTick - nowServer);
+		ctx.timeStopped = !mc.world.getGameRules().getBoolean("doDaylightCycle");
+		ctx.hasSkyLight = mc.world.dimension.hasSkyLight();
+		ctx.raining = mc.world.isRaining();
+		ctx.biomeCanRain = mc.world.getBiome(new BlockPos(mc.player.x, mc.player.y, mc.player.z)).isRainy();
+		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
+		ctx.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;
+		ctx.otherClose3 = hasOtherVillagerNear(mc, villager, 3.0);
+		return ctx;
+	}
+
+	private List<Offer> readOffers(Minecraft mc) {
+		List<Offer> out = new ArrayList<>();
+		if (!(mc.screen instanceof VillagerScreen)) return out;
+		Trader trader = ((VillagerScreen) mc.screen).getTrader();
+		if (trader == null) return out;
+		TradeOffers list = trader.getOffers(mc.player);
+		if (list == null) return out;
+		int disabled = 0, uses = 0, maxUses = 7;
+		for (TradeOffer r : list) {
+			out.add(VanillaTradeGen.fromRecipe(r));
+			if (r.isDisabled()) disabled++;
+			uses = r.getUses();
+			maxUses = r.getMaxUses();
+		}
+		this.disabledOffers = disabled;
+		this.toolUses = uses;
+		this.maxTradeUses = maxUses;
+		return out;
+	}
+
+	private static VillagerEntity nearestVillager(Minecraft mc, double maxDist) {
+		VillagerEntity best = null;
+		double bestSq = maxDist * maxDist;
+		for (Entity e : mc.world.entities) {
+			if (!(e instanceof VillagerEntity)) continue;
+			double dx = e.x - mc.player.x, dy = e.y - mc.player.y, dz = e.z - mc.player.z;
+			double d = dx * dx + dy * dy + dz * dz;
+			if (d < bestSq) {
+				bestSq = d;
+				best = (VillagerEntity) e;
+			}
+		}
+		return best;
+	}
+
+	private static boolean hasOtherVillagerNear(Minecraft mc, VillagerEntity v, double r) {
+		double rSq = r * r;
+		for (Entity e : mc.world.entities) {
+			if (!(e instanceof VillagerEntity) || e == v) continue;
+			double dx = e.x - v.x, dy = e.y - v.y, dz = e.z - v.z;
+			if (dx * dx + dy * dy + dz * dz <= rSq) return true;
+		}
+		return false;
+	}
+
+	public static void chat(Minecraft mc, String msg) {
+		try {
+			if (mc != null && mc.gui != null && mc.gui.getChat() != null) {
+				mc.gui.getChat().addMessage(new LiteralText("\u00a76[VRNG Assist]\u00a7r " + msg));
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+}

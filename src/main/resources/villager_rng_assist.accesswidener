@@ -1,0 +1,6 @@
+accessWidener v2 named
+
+accessible field net/minecraft/entity/living/mob/passive/VillagerEntity TRADE_SOURCES [[[[Lnet/minecraft/entity/living/mob/passive/VillagerEntity$TradeSource;
+accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$TradeSource
+accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$MapForEmeralds
+accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$RandomAmount

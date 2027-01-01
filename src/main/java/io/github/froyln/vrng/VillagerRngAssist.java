@@ -1,0 +1,126 @@
+package io.github.froyln.vrng;
+
+import io.github.froyln.vrng.core.Simulator;
+import io.github.froyln.vrng.core.Targets;
+import io.github.froyln.vrng.core.TimingCalibration;
+import io.github.froyln.vrng.game.AssistConfig;
+import io.github.froyln.vrng.game.AssistController;
+import io.github.froyln.vrng.game.GameClock;
+import io.github.froyln.vrng.game.PracticeMode;
+import io.github.froyln.vrng.game.VanillaTradeGen;
+import net.fabricmc.api.ClientModInitializer;
+import net.minecraft.client.Minecraft;
+import org.lwjgl.input.Keyboard;
+
+import java.io.File;
+
+/**
+ * Villager RNG Assist (Ornithe 1.12.2).
+ *
+ * <p>Hotkeys:
+ * <ul>
+ *   <li>F6: cycle target preset</li>
+ *   <li>F7: start / stop assist on nearest villager</li>
+ *   <li>F8: toggle 4-beat rhythm practice &amp; auto-calibration</li>
+ *   <li>F9: adjust manual timing offset (-5 ms; Shift+F9 for +5 ms; Ctrl+F9 to reset)</li>
+ * </ul>
+ */
+public final class VillagerRngAssist implements ClientModInitializer {
+	public static AssistConfig config;
+	public static TimingCalibration calibration;
+	public static AssistController controller;
+	public static PracticeMode practice;
+
+	private static boolean k6, k7, k8, k9;
+
+	@Override
+	public void onInitializeClient() {
+		VanillaTradeGen.init();
+		Simulator.trades = VanillaTradeGen.INSTANCE;
+		config = new AssistConfig(new File("config"));
+		config.load();
+		calibration = new TimingCalibration();
+		calibration.setManualOffsetMs(config.manualOffsetMs);
+		controller = new AssistController(config, calibration);
+		practice = new PracticeMode(calibration);
+	}
+
+	public static void onClientTick(Minecraft mc) {
+		if (controller == null) return;
+		if (mc.world == null || mc.player == null) return;
+
+		boolean down6 = Keyboard.isKeyDown(Keyboard.KEY_F6);
+		boolean down7 = Keyboard.isKeyDown(Keyboard.KEY_F7);
+		boolean down8 = Keyboard.isKeyDown(Keyboard.KEY_F8);
+		boolean down9 = Keyboard.isKeyDown(Keyboard.KEY_F9);
+
+		if (down6 && !k6) {
+			if (controller.isActive()) {
+				AssistController.chat(mc, "Assist is running — press F7 to stop before changing target.");
+			} else {
+				int next = 0;
+				for (int i = 0; i < Targets.PRESETS.length; i++) {
+					if (Targets.PRESETS[i].equals(config.target)) {
+						next = (i + 1) % Targets.PRESETS.length;
+						break;
+					}
+				}
+				config.target = Targets.PRESETS[next];
+				config.save();
+				AssistController.chat(mc, "Target: " + config.target + " (F7 to start)");
+			}
+		}
+
+		if (down7 && !k7) {
+			if (practice.isActive()) practice.stop();
+			if (controller.isActive()) {
+				controller.stop(mc);
+			} else {
+				controller.start(mc);
+			}
+		}
+
+		if (down8 && !k8) {
+			if (controller.isActive()) controller.stop(mc);
+			practice.toggle(mc);
+			AssistController.chat(mc, practice.isActive()
+					? "Practice Mode ON — press SPACE on the GO! chime (F8 to exit)."
+					: String.format("Practice Mode OFF (saved bias: %+.1f ms).", calibration.biasMs()));
+		}
+
+		if (down9 && !k9) {
+			boolean ctrl = Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);
+			boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+			if (ctrl) {
+				calibration.reset();
+				calibration.setManualOffsetMs(0.0);
+				config.manualOffsetMs = 0.0;
+				config.save();
+				AssistController.chat(mc, "Timing calibration reset to 0.0 ms.");
+			} else {
+				double next = calibration.manualOffsetMs() + (shift ? 5.0 : -5.0);
+				if (next < -100.0) next = 100.0;
+				if (next > 100.0) next = -100.0;
+				calibration.setManualOffsetMs(next);
+				config.manualOffsetMs = next;
+				config.save();
+				AssistController.chat(mc, String.format("Manual offset: %+.1f ms (total bias: %+.1f ms)",
+						next, calibration.biasMs()));
+			}
+		}
+
+		k6 = down6;
+		k7 = down7;
+		k8 = down8;
+		k9 = down9;
+
+		practice.tick(mc, config.audioMetronome);
+		controller.tick(mc);
+	}
+
+	public static void onDisconnect() {
+		GameClock.clear();
+		if (controller != null) controller.onDisconnect();
+		if (practice != null) practice.stop();
+	}
+}

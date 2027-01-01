@@ -1,0 +1,73 @@
+package io.github.froyln.vrng.mixin;
+
+import io.github.froyln.vrng.VillagerRngAssist;
+import io.github.froyln.vrng.game.GameClock;
+import io.netty.channel.ChannelHandlerContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.Connection;
+import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.c2s.play.CloseInventoryMenuC2SPacket;
+import net.minecraft.network.packet.c2s.play.InventoryMenuClickSlotC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
+import net.minecraft.network.packet.s2c.play.CustomSoundEventS2CPacket;
+import net.minecraft.network.packet.s2c.play.SoundEventS2CPacket;
+import net.minecraft.network.packet.s2c.play.WorldTimeS2CPacket;
+import net.minecraft.sound.SoundEvent;
+import net.minecraft.text.Text;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(Connection.class)
+public abstract class ConnectionMixin {
+	@Shadow
+	public abstract boolean isLocal();
+
+	@Inject(method = "channelRead0(Lio/netty/channel/ChannelHandlerContext;Lnet/minecraft/network/packet/Packet;)V", at = @At("HEAD"))
+	private void vrng$onPacketReceive(ChannelHandlerContext ctx, Packet<?> packet, CallbackInfo ci) {
+		long now = System.nanoTime();
+		if (packet instanceof WorldTimeS2CPacket) {
+			GameClock.onWorldTimePacket(((WorldTimeS2CPacket) packet).getTime(), isLocal(), now);
+		} else if (packet instanceof SoundEventS2CPacket) {
+			SoundEventS2CPacket p = (SoundEventS2CPacket) packet;
+			SoundEvent s = p.getSound();
+			if (s != null && s.getLocation() != null) {
+				GameClock.onSoundPacket(s.getLocation().getPath(), p.getPitch(), p.getX(), p.getY(), p.getZ(), isLocal(), now);
+			}
+		} else if (packet instanceof CustomSoundEventS2CPacket) {
+			CustomSoundEventS2CPacket p = (CustomSoundEventS2CPacket) packet;
+			String n = p.getSound();
+			if (n != null) {
+				int k = n.indexOf(':');
+				if (k >= 0) n = n.substring(k + 1);
+				GameClock.onSoundPacket(n, p.getPitch(), p.getX(), p.getY(), p.getZ(), isLocal(), now);
+			}
+		}
+	}
+
+	@Inject(method = "send(Lnet/minecraft/network/packet/Packet;)V", at = @At("HEAD"))
+	private void vrng$onPacketSend(Packet<?> packet, CallbackInfo ci) {
+		long now = System.nanoTime();
+		if (packet instanceof CloseInventoryMenuC2SPacket) {
+			GameClock.onClientSendClose(now);
+		} else if (packet instanceof InventoryMenuClickSlotC2SPacket) {
+			GameClock.onClientSendClick(((InventoryMenuClickSlotC2SPacket) packet).getSlot(), now);
+		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
+			GameClock.onClientSendInteract(now);
+		}
+	}
+
+	@Inject(method = "disconnect", at = @At("HEAD"))
+	private void vrng$onDisconnect(Text reason, CallbackInfo ci) {
+		try {
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.getNetworkHandler() != null
+					&& mc.getNetworkHandler().getConnection() == (Object) this) {
+				VillagerRngAssist.onDisconnect();
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+}

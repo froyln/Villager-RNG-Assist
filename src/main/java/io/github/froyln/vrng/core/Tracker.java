@@ -1,0 +1,247 @@
+package io.github.froyln.vrng.core;
+
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+
+/**
+ * Follows a set of villager RNG hypotheses through observed events.
+ *
+ * <p>Timeline convention: an event at server tick T (click, trade, GUI close/open) is
+ * processed at the start of tick T, before the villager update of tick T. Ambient
+ * sounds labelled T come from the villager update of tick T.
+ *
+ * <p>Events whose exact tick is unknown (remote servers) carry several candidate ticks;
+ * hypotheses fork over them and wrong forks die on the next sound that does not match.
+ */
+public final class Tracker {
+	public static final int CLICK = 0, TRADE = 1, CLOSE = 2, OPEN = 3;
+
+	public static final class Event {
+		public final int id;
+		public final int type;
+		/** Candidate ticks, ascending. */
+		public final long[] ticks;
+		public final float pitch;
+
+		Event(int id, int type, long[] ticks, float pitch) {
+			this.id = id;
+			this.type = type;
+			this.ticks = ticks;
+			this.pitch = pitch;
+		}
+
+		long first() {
+			return ticks[0];
+		}
+
+		long last() {
+			return ticks[ticks.length - 1];
+		}
+
+		boolean candidate(long t) {
+			for (long x : ticks) if (x == t) return true;
+			return false;
+		}
+	}
+
+	public static final class Ambient {
+		public final long tick;
+		public final float pitch;
+
+		Ambient(long tick, float pitch) {
+			this.tick = tick;
+			this.pitch = pitch;
+		}
+	}
+
+	public static final class Hyp {
+		public final Simulator sim;
+		final BitSet applied;
+		/** Number of observed ambient sounds this hypothesis has explained. */
+		int ambientIdx;
+
+		Hyp(Simulator sim, BitSet applied, int ambientIdx) {
+			this.sim = sim;
+			this.applied = applied;
+			this.ambientIdx = ambientIdx;
+		}
+
+		Hyp copy() {
+			return new Hyp(sim.copy(), (BitSet) applied.clone(), ambientIdx);
+		}
+	}
+
+	private final List<Event> events = new ArrayList<>();
+	private final List<Ambient> ambients = new ArrayList<>();
+	private List<Hyp> hyps = new ArrayList<>();
+	/** Tick tolerance for ambient sound labels. */
+	private final int ambientTol;
+	private long now;
+	private int maxHyps = 200000;
+	/** Set when the hypothesis count exploded and had to be cut. */
+	public boolean truncated;
+
+	/**
+	 * @param initial  simulators whose {@code now} is the first villager update still to apply
+	 * @param ambientTol tick tolerance of ambient sound labels (0 singleplayer)
+	 */
+	public Tracker(List<Simulator> initial, long now, int ambientTol, int firstAmbientIdx) {
+		this.now = now;
+		this.ambientTol = ambientTol;
+		for (Simulator s : initial) {
+			s.now = now;
+			hyps.add(new Hyp(s, new BitSet(), firstAmbientIdx));
+		}
+	}
+
+	public long now() {
+		return now;
+	}
+
+	public int size() {
+		return hyps.size();
+	}
+
+	public List<Simulator> sims() {
+		List<Simulator> out = new ArrayList<>(hyps.size());
+		for (Hyp h : hyps) out.add(h.sim);
+		return out;
+	}
+
+	/** Shares the observed ambient list (every tracker must see all ambient sounds in order). */
+	public void addAmbient(long tick, float pitch) {
+		ambients.add(new Ambient(tick, pitch));
+	}
+
+	public int ambientCount() {
+		return ambients.size();
+	}
+
+	public Event addEvent(int type, long[] ticks, float pitch) {
+		Event e = new Event(events.size(), type, ticks, pitch);
+		events.add(e);
+		return e;
+	}
+
+	/** True when all hypotheses agree on the future (same RNG-relevant state). */
+	public boolean unique() {
+		if (hyps.isEmpty()) return false;
+		String k = hyps.get(0).sim.key();
+		for (Hyp h : hyps) if (!h.sim.key().equals(k)) return false;
+		return true;
+	}
+
+	public boolean pendingEvents() {
+		for (Event e : events) if (e.last() >= now) return true;
+		return false;
+	}
+
+	/** Applies all villager updates for ticks before {@code target}. */
+	public void advanceTo(long target) {
+		while (now < target && !hyps.isEmpty()) {
+			step();
+		}
+		if (hyps.isEmpty()) now = Math.max(now, target);
+	}
+
+	private void step() {
+		long t = now;
+		List<Event> here = new ArrayList<>();
+		for (Event e : events) {
+			if (e.first() <= t && e.last() >= t && e.candidate(t)) here.add(e);
+		}
+		List<Hyp> next = new ArrayList<>(hyps.size());
+		for (Hyp h : hyps) {
+			List<Hyp> branch = new ArrayList<>();
+			branch.add(h);
+			for (Event e : here) {
+				List<Hyp> nb = new ArrayList<>();
+				for (Hyp b : branch) {
+					if (b.applied.get(e.id)) {
+						nb.add(b);
+						continue;
+					}
+					boolean lastChance = e.last() == t;
+					if (!lastChance) nb.add(b.copy()); // branch where the event happens later
+					if (apply(b, e)) {
+						b.applied.set(e.id);
+						nb.add(b);
+					}
+				}
+				branch = nb;
+			}
+			for (Hyp b : branch) {
+				if (update(b, t)) next.add(b);
+			}
+		}
+		hyps = (!here.isEmpty() || t % 20 == 0) ? compact(next) : next;
+		now = t + 1;
+	}
+
+	private static boolean same(float a, float b) {
+		return Float.floatToIntBits(a) == Float.floatToIntBits(b);
+	}
+
+	private boolean apply(Hyp h, Event e) {
+		Simulator s = h.sim;
+		switch (e.type) {
+			case CLICK: {
+				float p = s.click();
+				return !Float.isNaN(p) && same(p, e.pitch) && !s.lost;
+			}
+			case TRADE: {
+				float p = s.trade();
+				return same(p, e.pitch) && !s.lost;
+			}
+			case CLOSE:
+				s.close();
+				return true;
+			case OPEN:
+				s.open();
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** Villager update of tick t, checked against the observed ambient sounds. */
+	private boolean update(Hyp h, long t) {
+		float p = h.sim.tick();
+		if (h.sim.lost) return false;
+		if (!Float.isNaN(p)) {
+			if (h.ambientIdx >= ambients.size()) return false;
+			Ambient a = ambients.get(h.ambientIdx);
+			if (Math.abs(a.tick - t) > ambientTol || !same(a.pitch, p)) return false;
+			h.ambientIdx++;
+		} else if (h.ambientIdx < ambients.size()) {
+			Ambient a = ambients.get(h.ambientIdx);
+			if (a.tick + ambientTol <= t) return false; // heard a sound this hypothesis never made
+		}
+		return true;
+	}
+
+	private List<Hyp> compact(List<Hyp> list) {
+		LinkedHashMap<String, Hyp> map = new LinkedHashMap<>();
+		for (Hyp h : list) {
+			map.putIfAbsent(h.sim.key() + "|" + h.applied + "|" + h.ambientIdx, h);
+		}
+		List<Hyp> out = new ArrayList<>(map.values());
+		if (out.size() > maxHyps) {
+			truncated = true;
+			out = new ArrayList<>(out.subList(0, maxHyps));
+		}
+		return out;
+	}
+
+	/** Removes all hypotheses (state lost). */
+	public void clear() {
+		hyps.clear();
+	}
+
+	/** Applies a mutation to every hypothesis (for example known offers context). */
+	public void forEach(java.util.function.Consumer<Simulator> fn) {
+		for (Hyp h : hyps) fn.accept(h.sim);
+	}
+}

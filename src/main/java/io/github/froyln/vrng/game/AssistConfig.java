@@ -1,0 +1,82 @@
+package io.github.froyln.vrng.game;
+
+import io.github.froyln.vrng.core.Targets;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Properties;
+
+/** Persistent configuration in config/villager_rng_assist.properties. */
+public final class AssistConfig {
+	public String target = Targets.PRESETS[0];
+	public int horizonMinutes = 33;
+	public int minWindowTicks = 2;
+	public double manualOffsetMs = 0.0;
+	public boolean audioMetronome = true;
+
+	private final File file;
+
+	public AssistConfig(File configDir) {
+		this.file = new File(configDir, "villager_rng_assist.properties");
+	}
+
+	public void load() {
+		if (!file.isFile()) {
+			save();
+			return;
+		}
+		Properties p = new Properties();
+		try (FileInputStream in = new FileInputStream(file)) {
+			p.load(in);
+		} catch (Exception ignored) {
+			return;
+		}
+		String t = p.getProperty("target");
+		if (t != null && !t.trim().isEmpty()) {
+			try {
+				Targets.parse(t.trim());
+				target = t.trim();
+			} catch (IllegalArgumentException ignored) {
+			}
+		}
+		try {
+			if (p.getProperty("horizonMinutes") != null) {
+				horizonMinutes = Math.max(1, Math.min(120, Integer.parseInt(p.getProperty("horizonMinutes").trim())));
+			}
+		} catch (NumberFormatException ignored) {
+		}
+		try {
+			if (p.getProperty("minWindowTicks") != null) {
+				minWindowTicks = Math.max(1, Math.min(4, Integer.parseInt(p.getProperty("minWindowTicks").trim())));
+			}
+		} catch (NumberFormatException ignored) {
+		}
+		try {
+			if (p.getProperty("manualOffsetMs") != null) {
+				manualOffsetMs = Math.max(-200.0, Math.min(200.0, Double.parseDouble(p.getProperty("manualOffsetMs").trim())));
+			}
+		} catch (NumberFormatException ignored) {
+		}
+		if (p.getProperty("audioMetronome") != null) {
+			audioMetronome = Boolean.parseBoolean(p.getProperty("audioMetronome").trim());
+		}
+	}
+
+	public void save() {
+		Properties p = new Properties();
+		p.setProperty("target", target);
+		p.setProperty("horizonMinutes", String.valueOf(horizonMinutes));
+		p.setProperty("minWindowTicks", String.valueOf(minWindowTicks));
+		p.setProperty("manualOffsetMs", String.format(java.util.Locale.ROOT, "%.1f", manualOffsetMs));
+		p.setProperty("audioMetronome", String.valueOf(audioMetronome));
+		try {
+			File parent = file.getParentFile();
+			if (parent != null) parent.mkdirs();
+			try (FileOutputStream out = new FileOutputStream(file)) {
+				p.store(out, "Villager RNG Assist config. target: comma-separated list of unbreaking3, efficiency5, silk, fortune3, sharpness5, looting3, protection4, feather4, respiration3, depth3, power5, infinity, mending, frostwalker2, book:ID:LVL[:MAXPRICE], offer:BUY:SELL, tool:ITEM:MAXPRICE[:ENC:LVL...]");
+			}
+		} catch (Exception ignored) {
+		}
+	}
+}
