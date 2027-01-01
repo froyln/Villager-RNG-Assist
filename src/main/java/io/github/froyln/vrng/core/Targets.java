@@ -51,21 +51,35 @@ public final class Targets {
 	}
 
 	static Objective single(String name) {
-		switch (name) {
-			case "unbreaking3": return book(34, 3, -1);
-			case "efficiency5": return book(32, 5, -1);
-			case "silk": return book(33, 1, -1);
-			case "fortune3": return book(35, 3, -1);
-			case "sharpness5": return book(16, 5, -1);
-			case "looting3": return book(21, 3, -1);
-			case "protection4": return book(0, 4, -1);
-			case "feather4": return book(2, 4, -1);
-			case "respiration3": return book(5, 3, -1);
-			case "depth3": return book(8, 3, -1);
-			case "power5": return book(48, 5, -1);
-			case "infinity": return book(51, 1, -1);
-			case "mending": return book(70, 1, -1);
-			case "frostwalker2": return book(9, 2, -1);
+		String base = name;
+		int maxPrice = -1;
+		// Allow shorthand price cap on named books, e.g. "mending:14" or "unbreaking3:20".
+		if (!name.startsWith("book:") && !name.startsWith("offer:") && !name.startsWith("tool:")) {
+			int colon = name.indexOf(':');
+			if (colon > 0) {
+				base = name.substring(0, colon);
+				try {
+					maxPrice = Integer.parseInt(name.substring(colon + 1));
+				} catch (NumberFormatException e) {
+					throw new IllegalArgumentException("bad max price in target '" + name + "'");
+				}
+			}
+		}
+		switch (base) {
+			case "unbreaking3": return book(34, 3, maxPrice);
+			case "efficiency5": return book(32, 5, maxPrice);
+			case "silk": return book(33, 1, maxPrice);
+			case "fortune3": return book(35, 3, maxPrice);
+			case "sharpness5": return book(16, 5, maxPrice);
+			case "looting3": return book(21, 3, maxPrice);
+			case "protection4": return book(0, 4, maxPrice);
+			case "feather4": return book(2, 4, maxPrice);
+			case "respiration3": return book(5, 3, maxPrice);
+			case "depth3": return book(8, 3, maxPrice);
+			case "power5": return book(48, 5, maxPrice);
+			case "infinity": return book(51, 1, maxPrice);
+			case "mending": return book(70, 1, maxPrice);
+			case "frostwalker2": return book(9, 2, maxPrice);
 			default: break;
 		}
 		String[] p = name.split(":");
@@ -80,9 +94,9 @@ public final class Targets {
 			}
 			if (p[0].equals("tool") && p.length >= 3) {
 				int item = Integer.parseInt(p[1]);
-				int maxPrice = Integer.parseInt(p[2]);
+				int toolMaxPrice = Integer.parseInt(p[2]);
 				return o -> {
-					if (o.idSell != item || o.n1 > maxPrice) return false;
+					if (o.idSell != item || o.n1 > toolMaxPrice) return false;
 					for (int k = 3; k + 1 < p.length; k += 2) {
 						if (!o.hasAtLeast(Integer.parseInt(p[k]), Integer.parseInt(p[k + 1]))) return false;
 					}

@@ -63,6 +63,11 @@ public final class GameClock {
 	public static volatile int lastClickSlot = -1;
 	public static volatile long lastClickNs = 0L;
 
+	/** Rolling RTT samples (ms) measured from ClickSlot -> MenuConfirm on remote servers. */
+	private static final long[] rttSamplesMs = new long[16];
+	private static int rttCount;
+	private static int rttCursor;
+
 	private static final List<SoundRecord> sounds = new ArrayList<>();
 	private static long soundBaseIndex = 0L;
 
@@ -86,6 +91,10 @@ public final class GameClock {
 		lastClientInteractSeq = 0L;
 		lastClickSlot = -1;
 		lastClickNs = 0L;
+		synchronized (rttSamplesMs) {
+			rttCount = 0;
+			rttCursor = 0;
+		}
 	}
 
 	/** Called on the Netty thread when WorldTimeS2CPacket arrives on the client. */
@@ -111,6 +120,35 @@ public final class GameClock {
 				sounds.subList(0, 1024).clear();
 				soundBaseIndex += 1024L;
 			}
+		}
+	}
+
+	/** Called on the Netty thread when InventoryMenuConfirmS2CPacket arrives on the client. */
+	public static void onMenuConfirmPacket(boolean isLocal, long nowNs) {
+		if (isLocal) return;
+		long sent = lastClickNs;
+		if (sent <= 0L) return;
+		long deltaMs = (nowNs - sent) / 1_000_000L;
+		if (deltaMs < 1L || deltaMs > 400L) return;
+		synchronized (rttSamplesMs) {
+			rttSamplesMs[rttCursor] = deltaMs;
+			rttCursor = (rttCursor + 1) % rttSamplesMs.length;
+			if (rttCount < rttSamplesMs.length) rttCount++;
+		}
+	}
+
+	/**
+	 * Minimum observed ClickSlot -> MenuConfirm latency in ms (strips out [0..50 ms] server
+	 * tick wait to approximate true network RTT), or -1 if no samples yet.
+	 */
+	public static long measuredRttMs() {
+		synchronized (rttSamplesMs) {
+			if (rttCount == 0) return -1L;
+			long min = Long.MAX_VALUE;
+			for (int i = 0; i < rttCount; i++) {
+				if (rttSamplesMs[i] < min) min = rttSamplesMs[i];
+			}
+			return Math.min(250L, min);
 		}
 	}
 

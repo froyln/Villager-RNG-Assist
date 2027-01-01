@@ -10,6 +10,7 @@ import net.minecraft.network.packet.c2s.play.CloseInventoryMenuC2SPacket;
 import net.minecraft.network.packet.c2s.play.InventoryMenuClickSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.s2c.play.CustomSoundEventS2CPacket;
+import net.minecraft.network.packet.s2c.play.InventoryMenuConfirmS2CPacket;
 import net.minecraft.network.packet.s2c.play.SoundEventS2CPacket;
 import net.minecraft.network.packet.s2c.play.WorldTimeS2CPacket;
 import net.minecraft.sound.SoundEvent;
@@ -31,6 +32,8 @@ public abstract class ConnectionMixin {
 		if (packet instanceof WorldTimeS2CPacket) {
 			WorldTimeS2CPacket wt = (WorldTimeS2CPacket) packet;
 			GameClock.onWorldTimePacket(wt.getTime(), wt.getTimeOfDay(), isLocal(), now);
+		} else if (packet instanceof InventoryMenuConfirmS2CPacket) {
+			GameClock.onMenuConfirmPacket(isLocal(), now);
 		} else if (packet instanceof SoundEventS2CPacket) {
 			SoundEventS2CPacket p = (SoundEventS2CPacket) packet;
 			SoundEvent s = p.getSound();

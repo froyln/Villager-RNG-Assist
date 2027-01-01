@@ -4,3 +4,4 @@ accessible field net/minecraft/entity/living/mob/passive/VillagerEntity TRADE_SO
 accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$TradeSource
 accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$MapForEmeralds
 accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$RandomAmount
+accessible field net/minecraft/client/gui/screen/inventory/menu/VillagerScreen currentPage I

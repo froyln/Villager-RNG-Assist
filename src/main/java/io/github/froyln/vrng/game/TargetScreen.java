@@ -36,6 +36,7 @@ public final class TargetScreen extends Screen {
 	private static final int ID_MIN_WIN = 200;
 	private static final int ID_HORIZON = 201;
 	private static final int ID_AUDIO = 202;
+	private static final int ID_MAX_PRICE = 203;
 	private static final int ID_START = 300;
 	private static final int ID_PRACTICE = 301;
 	private static final int ID_DONE = 302;
@@ -43,6 +44,7 @@ public final class TargetScreen extends Screen {
 	private final AssistConfig config;
 	private final Set<String> selected = new LinkedHashSet<>();
 	private final List<String> customExtras = new ArrayList<>();
+	private int maxBookPrice = -1;
 
 	public TargetScreen(AssistConfig config) {
 		this.config = config;
@@ -52,14 +54,31 @@ public final class TargetScreen extends Screen {
 	private void parseExisting(String raw) {
 		selected.clear();
 		customExtras.clear();
+		maxBookPrice = -1;
 		if (raw == null) return;
 		Set<String> known = new LinkedHashSet<>();
 		for (String[] b : BOOKS) known.add(b[0]);
 		for (String part : raw.split(",")) {
 			String s = part.trim().toLowerCase();
 			if (s.isEmpty()) continue;
-			if (known.contains(s)) selected.add(s);
-			else customExtras.add(s);
+			String base = s;
+			int price = -1;
+			if (!s.startsWith("book:") && !s.startsWith("offer:") && !s.startsWith("tool:")) {
+				int colon = s.indexOf(':');
+				if (colon > 0) {
+					base = s.substring(0, colon);
+					try {
+						price = Integer.parseInt(s.substring(colon + 1));
+					} catch (NumberFormatException ignored) {
+					}
+				}
+			}
+			if (known.contains(base)) {
+				selected.add(base);
+				if (price > 0) maxBookPrice = price;
+			} else {
+				customExtras.add(s);
+			}
 		}
 		if (selected.isEmpty() && customExtras.isEmpty()) {
 			selected.add("unbreaking3");
@@ -70,7 +89,7 @@ public final class TargetScreen extends Screen {
 	public void init() {
 		this.buttons.clear();
 		int cx = this.width / 2;
-		int top = Math.max(24, (this.height - 230) / 2);
+		int top = Math.max(20, (this.height - 246) / 2);
 
 		int colW = 148;
 		int gap = 8;
@@ -81,20 +100,26 @@ public final class TargetScreen extends Screen {
 			int col = i % 2;
 			int row = i / 2;
 			int x = col == 0 ? leftCol : rightCol;
-			int y = top + 20 + row * 22;
-			this.buttons.add(new ButtonWidget(ID_BOOK_BASE + i, x, y, colW, 19, bookLabel(i)));
+			int y = top + 18 + row * 21;
+			this.buttons.add(new ButtonWidget(ID_BOOK_BASE + i, x, y, colW, 18, bookLabel(i)));
 		}
 
-		int settingsY = top + 20 + 7 * 22 + 8;
-		int setW = 98;
-		this.buttons.add(new ButtonWidget(ID_MIN_WIN, cx - 152, settingsY, setW, 20, minWinLabel()));
-		this.buttons.add(new ButtonWidget(ID_HORIZON, cx - 49, settingsY, setW, 20, horizonLabel()));
-		this.buttons.add(new ButtonWidget(ID_AUDIO, cx + 54, settingsY, setW, 20, audioLabel()));
+		int settingsY = top + 18 + 7 * 21 + 6;
+		this.buttons.add(new ButtonWidget(ID_MAX_PRICE, cx - 152, settingsY, 148, 19, maxPriceLabel()));
+		this.buttons.add(new ButtonWidget(ID_MIN_WIN, cx + 4, settingsY, 148, 19, minWinLabel()));
 
-		int actionY = settingsY + 26;
+		int settingsY2 = settingsY + 23;
+		this.buttons.add(new ButtonWidget(ID_HORIZON, cx - 152, settingsY2, 148, 19, horizonLabel()));
+		this.buttons.add(new ButtonWidget(ID_AUDIO, cx + 4, settingsY2, 148, 19, audioLabel()));
+
+		int actionY = settingsY2 + 25;
 		this.buttons.add(new ButtonWidget(ID_START, cx - 152, actionY, 118, 20, "Save & Start"));
 		this.buttons.add(new ButtonWidget(ID_PRACTICE, cx - 28, actionY, 96, 20, "Practice (F8)"));
 		this.buttons.add(new ButtonWidget(ID_DONE, cx + 74, actionY, 78, 20, "Done"));
+	}
+
+	private String maxPriceLabel() {
+		return maxBookPrice <= 0 ? "Max Price: Any" : "Max Price: <= " + maxBookPrice + " em.";
 	}
 
 	private String bookLabel(int idx) {
@@ -116,7 +141,10 @@ public final class TargetScreen extends Screen {
 	}
 
 	private void commitConfig() {
-		List<String> parts = new ArrayList<>(selected);
+		List<String> parts = new ArrayList<>();
+		for (String k : selected) {
+			parts.add(maxBookPrice > 0 ? k + ":" + maxBookPrice : k);
+		}
 		parts.addAll(customExtras);
 		if (parts.isEmpty()) parts.add("unbreaking3");
 		config.target = String.join(",", parts);
@@ -137,7 +165,18 @@ public final class TargetScreen extends Screen {
 			button.message = bookLabel(idx);
 			return;
 		}
-		if (id == ID_MIN_WIN) {
+		if (id == ID_MAX_PRICE) {
+			int[] opts = {-1, 12, 16, 20, 28, 38};
+			int next = opts[0];
+			for (int i = 0; i < opts.length; i++) {
+				if (opts[i] == maxBookPrice) {
+					next = opts[(i + 1) % opts.length];
+					break;
+				}
+			}
+			maxBookPrice = next;
+			button.message = maxPriceLabel();
+		} else if (id == ID_MIN_WIN) {
 			config.minWindowTicks = (config.minWindowTicks % 3) + 1;
 			button.message = minWinLabel();
 		} else if (id == ID_HORIZON) {
@@ -187,14 +226,14 @@ public final class TargetScreen extends Screen {
 	public void render(int mouseX, int mouseY, float tickDelta) {
 		this.renderBackground();
 		int cx = this.width / 2;
-		int top = Math.max(24, (this.height - 230) / 2);
-		GuiElement.fill(cx - 162, top - 6, cx + 162, top + 228, 0xBB10141A);
+		int top = Math.max(20, (this.height - 246) / 2);
+		GuiElement.fill(cx - 162, top - 6, cx + 162, top + 240, 0xBB10141A);
 
 		String title = "Villager RNG Assist — Select Wanted Books";
 		this.textRenderer.drawWithShadow(title, cx - this.textRenderer.getWidth(title) / 2.0f, top + 2, 0xFFDD44);
 
 		String tip = "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!";
-		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 234, 0xAABBCC);
+		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 244, 0xAABBCC);
 
 		super.render(mouseX, mouseY, tickDelta);
 	}

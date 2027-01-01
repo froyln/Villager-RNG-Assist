@@ -69,7 +69,7 @@ public final class AssistController {
 	private Future<List<Simulator>> crackJob;
 	private Future<Tracker> catchupJob;
 	private Future<Planner.Window> planJob;
-	private boolean cueLocked, clipPlaying;
+	private boolean cueLocked, clipPlaying, readyChimePlayed;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -287,6 +287,11 @@ public final class AssistController {
 		}
 		career = info[0];
 		level = info[1];
+		if (!VanillaTradeGen.hasNextLevel(profession, career, level)) {
+			chat(mc, "This villager is already at max level (no more trades can be unlocked).");
+			phase = Phase.IDLE;
+			return;
+		}
 		soundCursor = GameClock.soundTotalCount();
 		lastClickSoundTick = 0L;
 		nextOptimalClickTick = 0L;
@@ -522,6 +527,15 @@ public final class AssistController {
 			detail = "Or press F7 to restart.";
 			return;
 		}
+		VillagerScreen vs = (VillagerScreen) mc.screen;
+		int lastIdx = Math.max(0, initialOffers.size() - 1);
+		if (vs.currentPage != lastIdx) {
+			headline = "Switch to the LAST trade (page " + (lastIdx + 1) + "/" + initialOffers.size() + ")!";
+			detail = "Currently on page " + (vs.currentPage + 1) + " — only the LAST trade unlocks the next level!";
+		} else if (headline.startsWith("Switch to the LAST")) {
+			headline = "RNG LOCKED! Take the LAST trade NOW";
+			detail = "IMPORTANT: KEEP THE GUI OPEN after taking the trade!";
+		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		boolean tradeHeard = feedTrackerSounds(fresh, true);
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
@@ -602,6 +616,7 @@ public final class AssistController {
 	private void enterCountdown(Minecraft mc) {
 		phase = Phase.COUNTDOWN;
 		lastBeatPlayed = -1;
+		readyChimePlayed = false;
 		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
 		updateTargetCenterNs(mc);
 		chat(mc, "Plan found! " + window + " — press ESC on GO!");
@@ -623,6 +638,8 @@ public final class AssistController {
 	}
 
 	private static long remotePingMs(Minecraft mc) {
+		long measured = GameClock.measuredRttMs();
+		if (measured >= 0L) return measured;
 		try {
 			if (mc.getNetworkHandler() != null && mc.player != null) {
 				net.minecraft.client.network.PlayerInfo info = mc.getNetworkHandler().getOnlinePlayer(mc.player.getUuid());
@@ -669,6 +686,12 @@ public final class AssistController {
 			chat(mc, "Window passed — searching for next window...");
 			startPlanning(mc);
 			return;
+		}
+
+		// Gentle "Get ready!" chime at -5.0s so the player has time to put their finger on Esc.
+		if (config.audioMetronome && !readyChimePlayed && remSec <= 5.0 && remSec > 3.0) {
+			readyChimePlayed = true;
+			PracticeMode.playBeep(mc, 0.75f);
 		}
 
 		// Start the clip once and freeze the target so sound and bar stay together.

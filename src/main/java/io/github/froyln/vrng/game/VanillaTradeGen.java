@@ -69,6 +69,15 @@ public final class VanillaTradeGen implements TradeGen {
 		return table[profession].length;
 	}
 
+	/** True when this villager's career has at least one more level to unlock. */
+	public static boolean hasNextLevel(int profession, int career, int currentLevel) {
+		VillagerEntity.TradeSource[][][][] table = VillagerEntity.TRADE_SOURCES;
+		if (profession < 0 || profession >= table.length) return false;
+		VillagerEntity.TradeSource[][][] careers = table[profession];
+		if (career < 1 || career > careers.length) return false;
+		return currentLevel < careers[career - 1].length;
+	}
+
 	@Override
 	public Result generate(Rng rng, int profession, int career, int level) {
 		List<Offer> out = new ArrayList<>();

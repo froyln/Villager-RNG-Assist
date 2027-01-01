@@ -125,4 +125,15 @@ public class CoreTest {
 			Simulator.trades = null;
 		}
 	}
+
+	@Test
+	public void targetShorthandPriceCapsWork() {
+		Targets.Objective obj = Targets.parse("mending:14,unbreaking3:20");
+		Offer cheapMending = new Offer(340, 0, 1, 388, 0, 12, Targets.enchantedBookId, 0, 1, new int[]{70, 1});
+		Offer priceyMending = new Offer(340, 0, 1, 388, 0, 22, Targets.enchantedBookId, 0, 1, new int[]{70, 1});
+		Offer cheapUnb = new Offer(340, 0, 1, 388, 0, 20, Targets.enchantedBookId, 0, 1, new int[]{34, 3});
+		assertTrue(obj.matches(cheapMending));
+		assertTrue(!obj.matches(priceyMending));
+		assertTrue(obj.matches(cheapUnb));
+	}
 }
