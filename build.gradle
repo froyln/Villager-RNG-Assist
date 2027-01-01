@@ -22,7 +22,12 @@ repositories {
 	// for more information about repositories.
 }
 
+repositories {
+	mavenCentral()
+}
+
 dependencies {
+	testImplementation "junit:junit:4.13.2"
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 

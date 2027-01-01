@@ -19,6 +19,7 @@ public final class PracticeMode {
 	private long targetNs;
 	private int lastBeatPlayed = -1;
 	private boolean spaceDown;
+	private boolean scheduled, clipPlaying;
 	private int attempts, hits1Tick, hits2Tick;
 	private String lastResult = "Press SPACE on the GO! chime";
 	private int lastColor = 0xFFFFFF;
@@ -45,20 +46,27 @@ public final class PracticeMode {
 
 	public void stop() {
 		active = false;
+		Metronome.stop();
 	}
 
 	private void scheduleNextRound(long startNs) {
 		targetNs = startNs + ROUND_PREP_NS;
 		lastBeatPlayed = -1;
+		scheduled = false;
 	}
 
+	/** Called every rendered frame. */
 	public void tick(Minecraft mc, boolean audioEnabled) {
 		if (!active) return;
 		long now = System.nanoTime();
 		long remainingNs = targetNs - now;
 
 		// Play 4-beat metronome: beats at -1500ms (3), -1000ms (2), -500ms (1), 0ms (GO!)
-		if (audioEnabled) {
+		if (audioEnabled && !scheduled && remainingNs <= 2_300_000_000L) {
+			scheduled = true;
+			clipPlaying = Metronome.start(targetNs);
+		}
+		if (audioEnabled && scheduled && !clipPlaying) {
 			for (int b = 3; b >= 0; b--) {
 				long beatTime = targetNs - b * BEAT_NS;
 				if (now >= beatTime && lastBeatPlayed != b && (lastBeatPlayed < 0 || b < lastBeatPlayed)) {
@@ -72,9 +80,11 @@ public final class PracticeMode {
 		boolean down = Keyboard.isKeyDown(Keyboard.KEY_SPACE);
 		if (down && !spaceDown && remainingNs < 900_000_000L) {
 			double errMs = (now - targetNs) / 1_000_000.0;
+			// Score consistency around the usual bias, which the real countdown compensates.
+			double off = calibration.sampleCount() == 0 ? errMs : errMs - calibration.autoBiasMs();
 			calibration.recordErrorMs(errMs);
 			attempts++;
-			double abs = Math.abs(errMs);
+			double abs = Math.abs(off);
 			if (abs <= 25.0) {
 				hits1Tick++;
 				hits2Tick++;

@@ -24,7 +24,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import io.github.froyln.vrng.core.ClientTickPhase;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
 
 /**
  * Human-assisted Villager RNG state machine.
@@ -59,7 +64,13 @@ public final class AssistController {
 	private volatile String headline = "";
 	private volatile String detail = "";
 	private volatile String subDetail = "";
-	private final AtomicBoolean cancelled = new AtomicBoolean(false);
+	private AtomicBoolean cancelled = new AtomicBoolean(false);
+	private final ClientTickPhase tickPhase = new ClientTickPhase();
+	private Future<Set<Long>> crackJob;
+	private Future<Planner.Window> planJob;
+	private boolean cueLocked, clipPlaying;
+	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
+	private long aimSendNs;
 
 	private VillagerEntity villager;
 	private double[] site;
@@ -74,14 +85,12 @@ public final class AssistController {
 	private final List<GameClock.SoundRecord> bufferedSounds = new ArrayList<>();
 	private final List<Long> crackTicks = new ArrayList<>();
 	private final List<Float> crackPitches = new ArrayList<>();
-	private volatile boolean cracking;
-	private volatile Set<Long> crackedSeeds;
-	private volatile long crackedOriginTick;
+	private boolean cracking;
+	private long crackedOriginTick;
 	private Tracker tracker;
 
 	// Planning & countdown
-	private volatile boolean searching;
-	private volatile Planner.Window window;
+	private Planner.Window window;
 	private long targetCenterNs;
 	private int lastBeatPlayed = -1;
 	private long closeSeqAtCountdown;
@@ -173,7 +182,7 @@ public final class AssistController {
 	}
 
 	public void stop(Minecraft mc) {
-		cancelled.set(true);
+		cancelJobs();
 		phase = Phase.IDLE;
 		headline = "";
 		detail = "";
@@ -182,20 +191,27 @@ public final class AssistController {
 	}
 
 	public void onDisconnect() {
-		cancelled.set(true);
+		cancelJobs();
 		phase = Phase.IDLE;
 	}
 
+	private void cancelJobs() {
+		cancelled.set(true);
+		crackJob = null;
+		planJob = null;
+		cueLocked = false;
+		Metronome.stop();
+	}
+
 	private void resetState() {
-		cancelled.set(false);
+		cancelJobs();
+		cancelled = new AtomicBoolean(false);
 		bufferedSounds.clear();
 		crackTicks.clear();
 		crackPitches.clear();
 		cracking = false;
-		crackedSeeds = null;
 		crackedOriginTick = 0L;
 		tracker = null;
-		searching = false;
 		window = null;
 		targetCenterNs = 0L;
 		lastBeatPlayed = -1;
@@ -207,6 +223,7 @@ public final class AssistController {
 	}
 
 	public void tick(Minecraft mc) {
+		tickPhase.record(System.nanoTime());
 		if (phase == Phase.IDLE) return;
 		if (mc.world == null || mc.player == null || villager == null) {
 			stop(mc);
@@ -255,6 +272,11 @@ public final class AssistController {
 		}
 		initialOffers = current;
 		int[] info = VanillaTradeGen.detectCareer(profession, current);
+		if (info == null) {
+			chat(mc, "Could not identify this villager's career from its offers. Stopping to avoid wrong predictions.");
+			phase = Phase.IDLE;
+			return;
+		}
 		career = info[0];
 		level = info[1];
 		soundCursor = GameClock.sounds.size();
@@ -294,7 +316,7 @@ public final class AssistController {
 					launchCrack(mc);
 				}
 			}
-			if (crackedSeeds != null) {
+			if (crackJob != null && crackJob.isDone()) {
 				finishCrack(mc);
 				return;
 			}
@@ -356,19 +378,19 @@ public final class AssistController {
 			pitches[i] = crackPitches.get(i);
 		}
 		final long origin = ticks[ticks.length - 1];
-		worker.submit(() -> {
-			if (cancelled.get()) return;
-			Set<Long> seeds = Crack.seeds(ticks, pitches);
-			if (cancelled.get()) return;
-			crackedOriginTick = origin;
-			crackedSeeds = seeds;
-			cracking = false;
-		});
+		crackedOriginTick = origin;
+		crackJob = worker.submit(() -> Crack.seeds(ticks, pitches));
 	}
 
 	private void finishCrack(Minecraft mc) {
-		Set<Long> seeds = crackedSeeds;
-		crackedSeeds = null;
+		Set<Long> seeds = null;
+		try {
+			seeds = crackJob.get();
+		} catch (Exception e) {
+			chat(mc, "Seed cracking failed: " + e.getMessage());
+		}
+		crackJob = null;
+		cracking = false;
 		if (seeds == null || seeds.isEmpty()) {
 			chat(mc, "Could not crack seed from those 6 sounds — keep clicking to collect 6 fresh ones.");
 			crackTicks.clear();
@@ -430,8 +452,9 @@ public final class AssistController {
 
 	private void startPlanning(Minecraft mc) {
 		phase = Phase.PLANNING;
-		searching = true;
 		window = null;
+		cueLocked = false;
+		Metronome.stop();
 		headline = "Searching for best close window...";
 		detail = "Target: " + config.target + " (prefer >= " + config.minWindowTicks + " ticks)";
 		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
@@ -445,12 +468,8 @@ public final class AssistController {
 		final List<Offer> currentCopy = new ArrayList<>(initialOffers);
 		final Targets.Objective obj = this.objective;
 
-		worker.submit(() -> {
-			Planner.Window found = Planner.search(snapshot, fromTick, horizon, obj, currentCopy, minWidth, cancelled::get);
-			if (cancelled.get()) return;
-			this.window = found;
-			this.searching = false;
-		});
+		final AtomicBoolean cancel = cancelled;
+		planJob = worker.submit(() -> Planner.search(snapshot, fromTick, horizon, obj, currentCopy, minWidth, cancel::get));
 	}
 
 	private void tickPlanning(Minecraft mc) {
@@ -464,7 +483,13 @@ public final class AssistController {
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
-		if (!searching) {
+		if (planJob != null && planJob.isDone()) {
+			try {
+				window = planJob.get();
+			} catch (Exception e) {
+				chat(mc, "Search failed: " + e.getMessage());
+			}
+			planJob = null;
 			if (window == null) {
 				chat(mc, "No matching trade found within " + config.horizonMinutes + " minutes. Try adding more targets or increasing horizonMinutes.");
 				phase = Phase.IDLE;
@@ -484,14 +509,29 @@ public final class AssistController {
 	}
 
 	private void updateTargetCenterNs() {
-		if (window == null) return;
+		if (window == null || cueLocked) return;
 		// To be processed on tick T, the close packet must be sent during tick T-1.
 		// Window [first..last] corresponds to send interval [start(first-1), start(last)].
 		long startNs = GameClock.startTimeNs(window.first - 1L);
 		long endNs = GameClock.startTimeNs(window.last);
-		long rawCenter = startNs + (endNs - startNs) / 2L;
-		long biasNs = Math.round(calibration.biasMs() * 1_000_000.0);
-		targetCenterNs = rawCenter - biasNs;
+		long center = startNs + (endNs - startNs) / 2L;
+		long send = tickPhase.nearestTick(center);
+		aimSendNs = send >= startNs && send <= endNs ? send : 0L;
+		// The key must go down during the client tick before the aimed one: aim at its middle.
+		long press = aimSendNs != 0L ? aimSendNs - 25_000_000L : center;
+		targetCenterNs = press - Math.round(calibration.biasMs() * 1_000_000.0);
+	}
+
+	/** Swaps between the soonest and the widest window, before the countdown audio starts. */
+	public void switchWindow(Minecraft mc) {
+		if (phase != Phase.COUNTDOWN || window == null || window.alternative == null || cueLocked) return;
+		if (window.alternative.first - GameClock.currentTick() < 60L) {
+			chat(mc, "The other window is too close or already passed.");
+			return;
+		}
+		window = window.alternative;
+		updateTargetCenterNs();
+		chat(mc, "Now aiming: " + window);
 	}
 
 	private void tickCountdown(Minecraft mc) {
@@ -520,8 +560,12 @@ public final class AssistController {
 			return;
 		}
 
-		// 4-beat audio metronome: 3 (-1.5s), 2 (-1.0s), 1 (-0.5s), GO! (0.0s)
-		if (config.audioMetronome && remSec < 2.2) {
+		// Start the clip once and freeze the target so sound and bar stay together.
+		if (!cueLocked && remSec <= 2.3) {
+			cueLocked = true;
+			clipPlaying = config.audioMetronome && Metronome.start(targetCenterNs);
+		}
+		if (config.audioMetronome && !clipPlaying && remSec < 2.2) {
 			for (int b = 3; b >= 0; b--) {
 				long beatTime = targetCenterNs - b * BEAT_NS;
 				if (now >= beatTime && lastBeatPlayed != b && (lastBeatPlayed < 0 || b < lastBeatPlayed)) {
@@ -535,7 +579,12 @@ public final class AssistController {
 		int widthMs = window.width() * 50;
 		headline = String.format("PRESS ESC IN %.2f s (%d ticks)", Math.max(0.0, remSec), Math.max(0L, remTicks));
 		detail = "Window: " + window.width() + " tick" + (window.width() == 1 ? "" : "s") + " (" + widthMs + " ms) -> " + window.wanted;
-		subDetail = String.format("Calibration bias: %+.1f ms | F8 Practice | F9 Offset", calibration.biasMs());
+		subDetail = String.format("Bias %+.1f ms", calibration.biasMs());
+		if (window.alternative != null && !cueLocked) {
+			Planner.Window other = window.alternative;
+			subDetail += String.format(" | %s: switch to %dt window in %.0f s", config.keyWindow, other.width(),
+					Math.max(0L, other.first - GameClock.currentTick()) / 20.0);
+		}
 	}
 
 	private void handleEarlyClose(Minecraft mc) {
@@ -549,7 +598,16 @@ public final class AssistController {
 	private void onPlayerClosedGui(Minecraft mc) {
 		long pressNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
 		lastErrorMs = (pressNs - targetCenterNs) / 1_000_000.0;
-		calibration.recordErrorMs(lastErrorMs);
+		if (pressNs - targetCenterNs < -200_000_000L) Metronome.stop();
+		if (aimSendNs != 0L) {
+			double residual = (pressNs - aimSendNs) / 1_000_000.0;
+			if (Math.abs(residual) <= 350.0) calibration.recordResidualMs(residual);
+			lastErrorMs = residual;
+		} else {
+			calibration.recordErrorMs(lastErrorMs);
+		}
+		config.calibrationSamples = calibration.serialize();
+		config.save();
 
 		long closeTick;
 		if (!GameClock.remote) {
@@ -575,7 +633,20 @@ public final class AssistController {
 		if (!hit) {
 			delta = closeTick < window.first ? (closeTick - window.first) : (closeTick - window.last);
 		}
+		logClose(closeTick, hit);
 		enterPostClose(mc, closeTick, hit, delta);
+	}
+
+	/** One line per attempt, to compare the aimed window with what happened. */
+	private void logClose(long closeTick, boolean hit) {
+		File log = new File("config", "villager_rng_assist_closes.csv");
+		boolean header = !log.exists();
+		try (FileWriter out = new FileWriter(log, true)) {
+			if (header) out.write("time_ms,first,last,close,hit,error_ms,remote\n");
+			out.write(System.currentTimeMillis() + "," + window.first + "," + window.last + "," + closeTick + ","
+					+ hit + "," + Math.round(lastErrorMs) + "," + GameClock.remote + "\n");
+		} catch (IOException ignored) {
+		}
 	}
 
 	private void enterPostClose(Minecraft mc, long closeTick, boolean hit, long delta) {

@@ -22,11 +22,42 @@ public final class TimingCalibration {
 		if (count < MAX_SAMPLES) count++;
 	}
 
-	public synchronized double biasMs() {
-		if (count == 0) return manualOffsetMs;
+	/** Records how far a real close packet left from the aimed client tick (0 on target). */
+	public synchronized void recordResidualMs(double residualMs) {
+		recordErrorMs(autoBiasMs() + residualMs);
+	}
+
+	public synchronized double autoBiasMs() {
 		double sum = 0.0;
 		for (int i = 0; i < count; i++) sum += samples[i];
-		return (sum / count) + manualOffsetMs;
+		return count == 0 ? 0.0 : sum / count;
+	}
+
+	/** Samples, oldest first, as a comma separated list. */
+	public synchronized String serialize() {
+		StringBuilder b = new StringBuilder();
+		int start = count < MAX_SAMPLES ? 0 : cursor;
+		for (int i = 0; i < count; i++) {
+			if (i > 0) b.append(',');
+			b.append(samples[(start + i) % MAX_SAMPLES]);
+		}
+		return b.toString();
+	}
+
+	public synchronized void restore(String text) {
+		reset();
+		if (text == null) return;
+		for (String part : text.split(",")) {
+			try {
+				double v = Double.parseDouble(part.trim());
+				if (!Double.isNaN(v)) recordErrorMs(v);
+			} catch (NumberFormatException ignored) {
+			}
+		}
+	}
+
+	public synchronized double biasMs() {
+		return autoBiasMs() + manualOffsetMs;
 	}
 
 	public synchronized int sampleCount() {

@@ -15,6 +15,10 @@ public final class AssistConfig {
 	public double manualOffsetMs = 0.0;
 	public boolean audioMetronome = true;
 
+	/** LWJGL key names. */
+	public String keyTarget = "F6", keyAssist = "F7", keyPractice = "F8", keyOffset = "F9", keyWindow = "F10";
+	public String calibrationSamples = "";
+
 	private final File file;
 
 	public AssistConfig(File configDir) {
@@ -32,6 +36,12 @@ public final class AssistConfig {
 		} catch (Exception ignored) {
 			return;
 		}
+		keyTarget = p.getProperty("keyTarget", keyTarget).trim();
+		keyAssist = p.getProperty("keyAssist", keyAssist).trim();
+		keyPractice = p.getProperty("keyPractice", keyPractice).trim();
+		keyOffset = p.getProperty("keyOffset", keyOffset).trim();
+		keyWindow = p.getProperty("keyWindow", keyWindow).trim();
+		calibrationSamples = p.getProperty("calibrationSamples", "");
 		String t = p.getProperty("target");
 		if (t != null && !t.trim().isEmpty()) {
 			try {
@@ -65,6 +75,12 @@ public final class AssistConfig {
 
 	public void save() {
 		Properties p = new Properties();
+		p.setProperty("keyTarget", keyTarget);
+		p.setProperty("keyAssist", keyAssist);
+		p.setProperty("keyPractice", keyPractice);
+		p.setProperty("keyOffset", keyOffset);
+		p.setProperty("keyWindow", keyWindow);
+		p.setProperty("calibrationSamples", calibrationSamples);
 		p.setProperty("target", target);
 		p.setProperty("horizonMinutes", String.valueOf(horizonMinutes));
 		p.setProperty("minWindowTicks", String.valueOf(minWindowTicks));

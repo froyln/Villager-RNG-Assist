@@ -20,6 +20,7 @@ public abstract class GameGuiMixin {
 	@Inject(method = "render", at = @At("TAIL"))
 	private void vrng$onRender(float tickDelta, CallbackInfo ci) {
 		if (VillagerRngAssist.controller != null && VillagerRngAssist.practice != null) {
+			VillagerRngAssist.onFrame(this.minecraft);
 			AssistHud.renderOnGameGui(this.minecraft, VillagerRngAssist.controller, VillagerRngAssist.practice);
 		}
 	}

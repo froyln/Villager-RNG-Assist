@@ -175,7 +175,7 @@ public final class VanillaTradeGen implements TradeGen {
 				if (samePattern(cumulative, observed)) return new int[]{c, lvl};
 			}
 		}
-		return new int[]{1, 1};
+		return null;
 	}
 
 	private static boolean samePattern(List<int[]> a, List<int[]> b) {

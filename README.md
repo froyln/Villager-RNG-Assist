@@ -20,6 +20,14 @@ A human-timed client-side mod for **Minecraft 1.12.2 (Ornithe)** that cracks a v
 | `F8` | Toggle 4-beat rhythm **Practice Mode** (auto-calibrates your reaction/rhythm bias) |
 | `F9` | Nudge manual timing offset `-5 ms` (`Shift+F9` for `+5 ms`, `Ctrl+F9` to reset) |
 
+## Timing notes
+
+- The countdown is a single audio clip, and it aims at the client tick that sends the close packet.
+- Calibration samples are saved between sessions. Redo practice after updating, since timing changed.
+- `F10` switches between the soonest and the widest window (before the countdown sounds).
+- Keys are set with `keyTarget`, `keyAssist`, `keyPractice`, `keyOffset`, `keyWindow` (LWJGL key names).
+- Every attempt is logged to `config/villager_rng_assist_closes.csv`.
+
 ## Configuration
 
 Generated at `config/villager_rng_assist.properties`:

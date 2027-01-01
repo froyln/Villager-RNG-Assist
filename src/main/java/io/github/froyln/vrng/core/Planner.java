@@ -13,6 +13,8 @@ public final class Planner {
 		public final long first, last;
 		public final List<Offer> offers;
 		public final Offer wanted;
+		/** The other choice (soonest vs widest), or null. */
+		public Window alternative;
 
 		Window(long first, long last, List<Offer> offers, Offer wanted) {
 			this.first = first;
@@ -91,11 +93,12 @@ public final class Planner {
 			cur.add(c);
 		}
 		Window best = null;
+		Window soonest = null;
 		long runStart = -1;
 		List<Offer> runOffers = null;
 		Offer runWanted = null;
 		for (int i = 0; i <= horizon; ++i) {
-			if ((i & 255) == 0 && cancel != null && cancel.getAsBoolean()) return best;
+			if ((i & 255) == 0 && cancel != null && cancel.getAsBoolean()) return link(best, soonest);
 			long t = from + i;
 			List<Offer> out = i < horizon ? outcome(cur) : null;
 			Offer wanted = out == null ? null : Targets.chosen(out, objective, current);
@@ -106,16 +109,25 @@ public final class Planner {
 				runWanted = wanted;
 			} else if (!good && runStart >= 0) {
 				Window w = new Window(runStart, t - 1, runOffers, runWanted);
+				if (soonest == null) soonest = w;
 				if (best == null || w.width() > best.width()) best = w;
-				if (w.width() >= minWidth) return w;
+				if (w.width() >= minWidth) return link(w, soonest);
 				runStart = -1;
 				runOffers = null;
 			}
 			for (Simulator s : cur) {
 				s.tick();
-				if (s.lost) return best;
+				if (s.lost) return link(best, soonest);
 			}
 		}
-		return best;
+		return link(best, soonest);
+	}
+
+	private static Window link(Window chosen, Window soonest) {
+		if (chosen != null && soonest != chosen) {
+			chosen.alternative = soonest;
+			soonest.alternative = chosen;
+		}
+		return chosen;
 	}
 }

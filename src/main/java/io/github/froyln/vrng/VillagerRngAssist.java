@@ -31,7 +31,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 	public static AssistController controller;
 	public static PracticeMode practice;
 
-	private static boolean k6, k7, k8, k9;
+	private static boolean k6, k7, k8, k9, k10;
 
 	@Override
 	public void onInitializeClient() {
@@ -40,6 +40,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		config = new AssistConfig(new File("config"));
 		config.load();
 		calibration = new TimingCalibration();
+		calibration.restore(config.calibrationSamples);
 		calibration.setManualOffsetMs(config.manualOffsetMs);
 		controller = new AssistController(config, calibration);
 		practice = new PracticeMode(calibration);
@@ -49,10 +50,14 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		if (controller == null) return;
 		if (mc.world == null || mc.player == null) return;
 
-		boolean down6 = Keyboard.isKeyDown(Keyboard.KEY_F6);
-		boolean down7 = Keyboard.isKeyDown(Keyboard.KEY_F7);
-		boolean down8 = Keyboard.isKeyDown(Keyboard.KEY_F8);
-		boolean down9 = Keyboard.isKeyDown(Keyboard.KEY_F9);
+		boolean down6 = down(config.keyTarget);
+		boolean down7 = down(config.keyAssist);
+		boolean down8 = down(config.keyPractice);
+		boolean down9 = down(config.keyOffset);
+
+		boolean down10 = down(config.keyWindow);
+		if (down10 && !k10) controller.switchWindow(mc);
+		k10 = down10;
 
 		if (down6 && !k6) {
 			if (controller.isActive()) {
@@ -83,6 +88,10 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		if (down8 && !k8) {
 			if (controller.isActive()) controller.stop(mc);
 			practice.toggle(mc);
+			if (!practice.isActive()) {
+				config.calibrationSamples = calibration.serialize();
+				config.save();
+			}
 			AssistController.chat(mc, practice.isActive()
 					? "Practice Mode ON — press SPACE on the GO! chime (F8 to exit)."
 					: String.format("Practice Mode OFF (saved bias: %+.1f ms).", calibration.biasMs()));
@@ -93,6 +102,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 			boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
 			if (ctrl) {
 				calibration.reset();
+				config.calibrationSamples = "";
 				calibration.setManualOffsetMs(0.0);
 				config.manualOffsetMs = 0.0;
 				config.save();
@@ -114,8 +124,16 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		k8 = down8;
 		k9 = down9;
 
-		practice.tick(mc, config.audioMetronome);
 		controller.tick(mc);
+	}
+
+	public static void onFrame(Minecraft mc) {
+		if (practice != null && mc.player != null) practice.tick(mc, config.audioMetronome);
+	}
+
+	private static boolean down(String name) {
+		int key = Keyboard.getKeyIndex(name.toUpperCase(java.util.Locale.ROOT));
+		return key != Keyboard.KEY_NONE && Keyboard.isKeyDown(key);
 	}
 
 	public static void onDisconnect() {
