@@ -13,8 +13,10 @@ public final class Planner {
 		public final long first, last;
 		public final List<Offer> offers;
 		public final Offer wanted;
-		/** The other choice (soonest vs widest), or null. */
+		/** The other choice (soonest / widest / cheapest), or null. */
 		public Window alternative;
+		/** Human-readable label ("widest", "soonest", "cheapest"). */
+		public String tag = "best";
 
 		Window(long first, long last, List<Offer> offers, Offer wanted) {
 			this.first = first;
@@ -160,6 +162,9 @@ public final class Planner {
 	/** Links distinct windows (primary -> soonest -> cheapest -> primary) into a cycle for F10. */
 	private static Window linkCycle(Window primary, Window soonest, Window cheapest) {
 		if (primary == null) return null;
+		primary.tag = "widest";
+		if (soonest != null && soonest != primary) soonest.tag = "soonest";
+		if (cheapest != null && cheapest != primary && cheapest != soonest) cheapest.tag = "cheapest";
 		List<Window> ring = new ArrayList<>(3);
 		ring.add(primary);
 		if (soonest != null && soonest != primary) ring.add(soonest);

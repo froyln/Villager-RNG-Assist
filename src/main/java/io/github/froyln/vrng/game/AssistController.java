@@ -73,6 +73,9 @@ public final class AssistController {
 	private final java.util.concurrent.atomic.AtomicInteger planWindowsFound = new java.util.concurrent.atomic.AtomicInteger(0);
 	private boolean cueLocked, clipPlaying, readyChimePlayed;
 	private boolean readyClickBeepPlayed;
+	private boolean guiWasOpen;
+	private boolean tradeUnlockedReset;
+	private int lastKnownResetTimer;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -249,12 +252,20 @@ public final class AssistController {
 		lastClickSoundTick = 0L;
 		nextOptimalClickTick = 0L;
 		lastOptimalHypCount = 0;
+		guiWasOpen = false;
+		tradeUnlockedReset = false;
+		lastKnownResetTimer = 0;
 	}
 
 	public void tick(Minecraft mc) {
 		tickPhase.record(System.nanoTime());
 		if (phase == Phase.IDLE) return;
 		if (mc.world == null || mc.player == null || villager == null) {
+			stop(mc);
+			return;
+		}
+		if (villager.removed || !villager.isAlive()) {
+			chat(mc, "Tracked villager is no longer present — stopping.");
 			stop(mc);
 			return;
 		}
@@ -344,9 +355,27 @@ public final class AssistController {
 
 	private void tickCollectSounds(Minecraft mc) {
 		if (!(mc.screen instanceof VillagerScreen)) {
+			if (guiWasOpen) {
+				guiWasOpen = false;
+				if (tracker == null) {
+					crackTicks.clear();
+					crackPitches.clear();
+					bufferedSounds.clear();
+				} else {
+					long t = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick();
+					tracker.addEvent(Tracker.CLOSE, new long[]{t - 1L, t, t + 1L}, Float.NaN);
+				}
+			}
 			headline = "GUI closed — reopen villager to continue";
 			detail = "Or press F7 to restart.";
 			return;
+		}
+		if (!guiWasOpen) {
+			guiWasOpen = true;
+			if (tracker != null) {
+				long t = GameClock.lastClientInteractEstTick > 0 ? GameClock.lastClientInteractEstTick : GameClock.currentTick();
+				tracker.addEvent(Tracker.OPEN, new long[]{t - 1L, t, t + 1L}, Float.NaN);
+			}
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker == null) {
@@ -623,13 +652,17 @@ public final class AssistController {
 		}
 		if (tradeHeard) {
 			boolean anyNeedsInit = false;
+			int remReset = 40;
 			for (Simulator s : tracker.sims()) {
 				if (s.needsInit && s.resetTimer > 0) {
 					anyNeedsInit = true;
+					remReset = s.resetTimer;
 					break;
 				}
 			}
 			if (anyNeedsInit) {
+				tradeUnlockedReset = true;
+				lastKnownResetTimer = remReset;
 				startPlanning(mc);
 			} else {
 				headline = "Trade didn't unlock next level — trade ONCE MORE!";
@@ -684,6 +717,17 @@ public final class AssistController {
 		feedTrackerSounds(fresh, false);
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+		if (tracker.size() == 0) {
+			cancelJobs();
+			tracker = null;
+			crackTicks.clear();
+			crackPitches.clear();
+			bufferedSounds.clear();
+			phase = Phase.COLLECT_SOUNDS;
+			chat(mc, "RNG desynced during planning (external interference) — click payment item to re-sync!");
+			return;
+		}
 
 		int pct = planProgressPct.get();
 		int found = planWindowsFound.get();
@@ -764,6 +808,19 @@ public final class AssistController {
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
+		if (tracker.size() == 0) {
+			Metronome.stop();
+			cueLocked = false;
+			window = null;
+			tracker = null;
+			crackTicks.clear();
+			crackPitches.clear();
+			bufferedSounds.clear();
+			phase = Phase.COLLECT_SOUNDS;
+			chat(mc, "RNG desynced during wait (zombie/ambient mismatch) — click payment item to re-sync!");
+			return;
+		}
+
 		// Did the player close the GUI?
 		if (!(mc.screen instanceof VillagerScreen) || GameClock.lastClientCloseSeq != closeSeqAtCountdown) {
 			onPlayerClosedGui(mc);
@@ -811,8 +868,8 @@ public final class AssistController {
 		subDetail = String.format("Bias %+.1f ms", calibration.biasMs());
 		if (window.alternative != null && !cueLocked) {
 			Planner.Window other = window.alternative;
-			subDetail += String.format(" | %s: %dt (%dem) in %.0fs", config.keyWindow, other.width(),
-					other.emeraldCost(), Math.max(0L, other.first - GameClock.currentTick()) / 20.0);
+			subDetail += String.format(" | %s: %s %dt (%dem) in %.0fs", config.keyWindow, other.tag,
+					other.width(), other.emeraldCost(), Math.max(0L, other.first - GameClock.currentTick()) / 20.0);
 		}
 	}
 
@@ -885,9 +942,8 @@ public final class AssistController {
 		resetTicksRemainingAtClose = 40;
 		if (tracker != null && tracker.size() > 0) {
 			resetTicksRemainingAtClose = Math.max(1, tracker.sims().get(0).resetTimer);
-			long[] closeCands = GameClock.remote
-					? new long[]{closeTick - 1L, closeTick, closeTick + 1L}
-					: new long[]{closeTick};
+			// Pure client-side clock can be +/-1 tick on a 50 ms boundary, so fork over [t-1, t, t+1].
+			long[] closeCands = new long[]{closeTick - 1L, closeTick, closeTick + 1L};
 			tracker.addEvent(Tracker.CLOSE, closeCands, Float.NaN);
 		}
 		generateTargetTick = closeTick + resetTicksRemainingAtClose;
@@ -931,9 +987,7 @@ public final class AssistController {
 				long reopenTick = GameClock.lastClientInteractEstTick >= actualCloseTick
 						? GameClock.lastClientInteractEstTick
 						: nowTick;
-				long[] openCands = GameClock.remote
-						? new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L}
-						: new long[]{reopenTick};
+				long[] openCands = new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L};
 				tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
 				tracker.advanceTo(reopenTick + 1L);
 
@@ -947,6 +1001,8 @@ public final class AssistController {
 					}
 				}
 				if (stillPending) {
+					tradeUnlockedReset = true;
+					lastKnownResetTimer = rem;
 					config.reopenSaves++;
 					config.save();
 					PracticeMode.playBeep(mc, 1.4f);
@@ -1045,6 +1101,8 @@ public final class AssistController {
 		ctx.disabledOffers = disabledOffers;
 		ctx.toolUses = toolUses;
 		ctx.maxTradeUses = maxTradeUses;
+		ctx.needsInit = tradeUnlockedReset;
+		ctx.resetTimer = tradeUnlockedReset ? lastKnownResetTimer : 0;
 		long nowServer = GameClock.currentTick();
 		long worldTime = GameClock.packetTimeOfDay >= 0L ? GameClock.packetTimeOfDay : mc.world.getTimeOfDay();
 		ctx.worldTime = worldTime + (originTick - nowServer);
