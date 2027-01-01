@@ -18,10 +18,13 @@ public final class PracticeMode {
 	private boolean active;
 	private long targetNs;
 	private int lastBeatPlayed = -1;
-	private boolean spaceDown;
+	private boolean keyDown;
 	private boolean scheduled, clipPlaying;
 	private int attempts, hits1Tick, hits2Tick;
-	private String lastResult = "Press SPACE on the GO! chime";
+	private final double[] recentOffsetsMs = new double[10];
+	private int recentCount;
+	private int recentCursor;
+	private String lastResult = "Press SPACE (or E) on the GO! chime";
 	private int lastColor = 0xFFFFFF;
 
 	public PracticeMode(TimingCalibration calibration) {
@@ -38,7 +41,9 @@ public final class PracticeMode {
 			attempts = 0;
 			hits1Tick = 0;
 			hits2Tick = 0;
-			lastResult = "Listen to 3-2-1-GO! Press SPACE on GO!";
+			recentCount = 0;
+			recentCursor = 0;
+			lastResult = "Listen to 3-2-1-GO! Press SPACE (or E) on GO!";
 			lastColor = 0xFFFFAA;
 			scheduleNextRound(System.nanoTime() + 400_000_000L);
 		}
@@ -77,12 +82,15 @@ public final class PracticeMode {
 			}
 		}
 
-		boolean down = Keyboard.isKeyDown(Keyboard.KEY_SPACE);
-		if (down && !spaceDown && remainingNs < 900_000_000L) {
+		boolean down = Keyboard.isKeyDown(Keyboard.KEY_SPACE) || Keyboard.isKeyDown(Keyboard.KEY_E);
+		if (down && !keyDown && remainingNs < 900_000_000L) {
 			double errMs = (now - targetNs) / 1_000_000.0;
 			// Score consistency around the usual bias, which the real countdown compensates.
 			double off = calibration.sampleCount() == 0 ? errMs : errMs - calibration.autoBiasMs();
 			calibration.recordErrorMs(errMs);
+			recentOffsetsMs[recentCursor] = off;
+			recentCursor = (recentCursor + 1) % recentOffsetsMs.length;
+			if (recentCount < recentOffsetsMs.length) recentCount++;
 			attempts++;
 			double abs = Math.abs(off);
 			if (abs <= 25.0) {
@@ -104,7 +112,17 @@ public final class PracticeMode {
 			lastColor = 0xAAAAAA;
 			scheduleNextRound(now + 600_000_000L);
 		}
-		spaceDown = down;
+		keyDown = down;
+	}
+
+	/** Recent bias-adjusted press offsets in ms (oldest first) for the spread strip. */
+	public double[] recentOffsetsMs() {
+		double[] out = new double[recentCount];
+		int start = recentCount < recentOffsetsMs.length ? 0 : recentCursor;
+		for (int i = 0; i < recentCount; i++) {
+			out[i] = recentOffsetsMs[(start + i) % recentOffsetsMs.length];
+		}
+		return out;
 	}
 
 	public double remainingSeconds() {

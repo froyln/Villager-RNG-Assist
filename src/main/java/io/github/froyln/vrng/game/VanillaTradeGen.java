@@ -78,6 +78,35 @@ public final class VanillaTradeGen implements TradeGen {
 		return currentLevel < careers[career - 1].length;
 	}
 
+	/** Human-readable vanilla 1.12.2 career name (profession 0..4, 1-based career). */
+	public static String careerName(int profession, int career) {
+		String[][] names = {
+				{"Farmer", "Fisherman", "Shepherd", "Fletcher"},
+				{"Librarian", "Cartographer"},
+				{"Cleric"},
+				{"Armorer", "Weapon Smith", "Tool Smith"},
+				{"Butcher", "Leatherworker"}
+		};
+		if (profession >= 0 && profession < names.length && career >= 1 && career <= names[profession].length) {
+			return names[profession][career - 1];
+		}
+		return "Villager";
+	}
+
+	/**
+	 * Returns the item IDs that the next career level unlocks (deterministic across RNG).
+	 * Used to warn the player immediately if their target item cannot appear on this level.
+	 */
+	public static List<Offer> previewNextLevel(int profession, int career, int currentLevel) {
+		if (!hasNextLevel(profession, career, currentLevel)) return java.util.Collections.emptyList();
+		Rng fixed = new Rng() {
+			@Override public int nextBits(int bits) { return bits <= 0 ? 0 : 49 & ((1 << bits) - 1); }
+			@Override public int nextInt(int bound) { return bound <= 0 ? 0 : 49 % bound; }
+			@Override public float nextFloat() { return 49.0f / 16777216.0f; }
+		};
+		return INSTANCE.generate(fixed, profession, career, currentLevel + 1).offers;
+	}
+
 	@Override
 	public Result generate(Rng rng, int profession, int career, int level) {
 		List<Offer> out = new ArrayList<>();

@@ -92,6 +92,17 @@ public final class Planner {
 	 */
 	public static Window search(List<Simulator> sims, long from, int horizon, Targets.Objective objective,
 			List<Offer> current, int minWidth, java.util.function.BooleanSupplier cancel) {
+		return search(sims, from, horizon, objective, current, minWidth, cancel, null, null);
+	}
+
+	/**
+	 * Scans close ticks from {@code from} for {@code horizon} ticks, optionally reporting
+	 * scan progress (0..100) and count of matching windows found so far.
+	 */
+	public static Window search(List<Simulator> sims, long from, int horizon, Targets.Objective objective,
+			List<Offer> current, int minWidth, java.util.function.BooleanSupplier cancel,
+			java.util.concurrent.atomic.AtomicInteger progressPct,
+			java.util.concurrent.atomic.AtomicInteger windowsFound) {
 		List<Simulator> cur = new ArrayList<>();
 		for (Simulator s : sims) {
 			Simulator c = s.copy();
@@ -107,8 +118,12 @@ public final class Planner {
 		long runStart = -1;
 		List<Offer> runOffers = null;
 		Offer runWanted = null;
+		int hSafe = Math.max(1, horizon);
 		for (int i = 0; i <= horizon; ++i) {
-			if ((i & 255) == 0 && cancel != null && cancel.getAsBoolean()) return linkCycle(best, soonest, cheapest);
+			if ((i & 255) == 0) {
+				if (progressPct != null) progressPct.set((int) ((100L * i) / hSafe));
+				if (cancel != null && cancel.getAsBoolean()) return linkCycle(best, soonest, cheapest);
+			}
 			long t = from + i;
 			List<Offer> out = i < horizon ? outcome(cur) : null;
 			Offer wanted = out == null ? null : Targets.chosen(out, objective, current);
@@ -119,13 +134,17 @@ public final class Planner {
 				runWanted = wanted;
 			} else if (!good && runStart >= 0) {
 				Window w = new Window(runStart, t - 1, runOffers, runWanted);
+				if (windowsFound != null) windowsFound.incrementAndGet();
 				if (soonest == null) soonest = w;
 				if (cheapest == null || w.emeraldCost() < cheapest.emeraldCost()) cheapest = w;
 				if (best == null || w.width() > best.width()
 						|| (w.width() == best.width() && w.emeraldCost() < best.emeraldCost())) {
 					best = w;
 				}
-				if (w.width() >= minWidth) return linkCycle(w, soonest, cheapest);
+				if (w.width() >= minWidth) {
+					if (progressPct != null) progressPct.set(100);
+					return linkCycle(w, soonest, cheapest);
+				}
 				runStart = -1;
 				runOffers = null;
 			}
@@ -134,6 +153,7 @@ public final class Planner {
 				if (s.lost) return linkCycle(best, soonest, cheapest);
 			}
 		}
+		if (progressPct != null) progressPct.set(100);
 		return linkCycle(best, soonest, cheapest);
 	}
 

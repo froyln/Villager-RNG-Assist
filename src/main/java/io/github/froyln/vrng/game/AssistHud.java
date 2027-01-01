@@ -42,7 +42,8 @@ public final class AssistHud {
 		boolean isCountdown = (p == AssistController.Phase.COUNTDOWN);
 		boolean isPostClose = (p == AssistController.Phase.POST_CLOSE);
 		boolean isCollect = (p == AssistController.Phase.COLLECT_SOUNDS);
-		int boxH = isCountdown ? 70 : (isPostClose || isCollect ? 56 : 44);
+		boolean isPlanning = (p == AssistController.Phase.PLANNING);
+		int boxH = isCountdown ? 70 : (isPostClose || isCollect || isPlanning ? 56 : 44);
 		int left = (sw - boxW) / 2;
 
 		int borderColor = 0xCC44AAFF;
@@ -96,7 +97,15 @@ public final class AssistHud {
 			renderGenerateBar(left + 12, topY + 40, boxW - 24, 10, ctrl.secondsUntilGenerate(), ctrl.isCloseHit());
 		} else if (isCollect) {
 			renderCooldownBar(left + 12, topY + 40, boxW - 24, 9, ctrl.clickCooldownFraction());
+		} else if (isPlanning) {
+			renderProgressBar(left + 12, topY + 40, boxW - 24, 9, ctrl.planProgressPct() / 100.0);
 		}
+	}
+
+	private static void renderProgressBar(int x, int y, int w, int h, double frac) {
+		GuiElement.fill(x, y, x + w, y + h, 0xFF1D222A);
+		double clamped = Math.max(0.0, Math.min(1.0, frac));
+		GuiElement.fill(x, y, x + (int) Math.round(clamped * w), y + h, 0xFF44AAFF);
 	}
 
 	/** 3 - 2 - 1 - GO! beat lamps that light up in sync with the 500 ms metronome. */
@@ -169,18 +178,38 @@ public final class AssistHud {
 	private static void renderPractice(Minecraft mc, int sw, int topY, PracticeMode practice) {
 		TextRenderer tr = mc.textRenderer;
 		int boxW = 310;
-		int boxH = 68;
+		int boxH = 82;
 		int left = (sw - boxW) / 2;
 
 		GuiElement.fill(left - 1, topY - 1, left + boxW + 1, topY + boxH + 1, 0xCCFFAA33);
 		GuiElement.fill(left, topY, left + boxW, topY + boxH, 0xCC12141A);
 
-		drawCentered(tr, "PRACTICE MODE — Press SPACE on GO! (F8 to exit)", sw / 2, topY + 5, 0xFFCC44);
+		drawCentered(tr, "PRACTICE MODE — Press SPACE/E on GO! (F8 to exit)", sw / 2, topY + 5, 0xFFCC44);
 		drawCentered(tr, practice.lastResult(), sw / 2, topY + 17, practice.lastColor());
 		drawCentered(tr, practice.statsLine(), sw / 2, topY + 28, 0xBBBBCC);
 		double rem = practice.remainingSeconds();
 		renderBeatLamps(tr, sw / 2, topY + 40, rem);
 		renderTimingBar(left + 12, topY + 53, boxW - 24, 10, rem, null);
+		renderSpreadStrip(left + 12, topY + 67, boxW - 24, 10, practice.recentOffsetsMs());
+	}
+
+	/** Plots the last 10 practice presses on a -100ms..+100ms scale with a green ±25ms (1t) center. */
+	private static void renderSpreadStrip(int x, int y, int w, int h, double[] offsets) {
+		GuiElement.fill(x, y, x + w, y + h, 0xFF141820);
+		int mid = x + w / 2;
+		int w2t = w / 4; // ±50 ms = ±25% of ±100 ms range
+		int w1t = w / 8; // ±25 ms = ±12.5%
+		GuiElement.fill(mid - w2t, y + 1, mid + w2t, y + h - 1, 0x44FFFF55);
+		GuiElement.fill(mid - w1t, y + 1, mid + w1t, y + h - 1, 0x6655FF55);
+		GuiElement.fill(mid, y, mid + 1, y + h, 0xAAFFFFFF);
+		for (int i = 0; i < offsets.length; i++) {
+			double clamped = Math.max(-100.0, Math.min(100.0, offsets[i]));
+			int px = mid + (int) Math.round((clamped / 100.0) * (w / 2.0 - 2));
+			double abs = Math.abs(offsets[i]);
+			int c = abs <= 25.0 ? 0xFF55FF55 : (abs <= 50.0 ? 0xFFFFFF55 : 0xFFFF5555);
+			int size = (i == offsets.length - 1) ? 2 : 1;
+			GuiElement.fill(px - size, y + h / 2 - size, px + size + 1, y + h / 2 + size + 1, c);
+		}
 	}
 
 	private static void drawCentered(TextRenderer tr, String s, int cx, int y, int color) {

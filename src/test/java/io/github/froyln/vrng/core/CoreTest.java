@@ -135,5 +135,7 @@ public class CoreTest {
 		assertTrue(obj.matches(cheapMending));
 		assertTrue(!obj.matches(priceyMending));
 		assertTrue(obj.matches(cheapUnb));
+		assertTrue(Targets.isBookOnly("mending:14,unbreaking3:20"));
+		assertTrue(!Targets.isBookOnly("mending:14,tool:278:15:32:3"));
 	}
 }

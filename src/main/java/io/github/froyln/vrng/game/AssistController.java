@@ -69,7 +69,10 @@ public final class AssistController {
 	private Future<List<Simulator>> crackJob;
 	private Future<Tracker> catchupJob;
 	private Future<Planner.Window> planJob;
+	private final java.util.concurrent.atomic.AtomicInteger planProgressPct = new java.util.concurrent.atomic.AtomicInteger(0);
+	private final java.util.concurrent.atomic.AtomicInteger planWindowsFound = new java.util.concurrent.atomic.AtomicInteger(0);
 	private boolean cueLocked, clipPlaying, readyChimePlayed;
+	private boolean readyClickBeepPlayed;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -142,6 +145,10 @@ public final class AssistController {
 
 	public long missDeltaTicks() {
 		return missDeltaTicks;
+	}
+
+	public int planProgressPct() {
+		return planProgressPct.get();
 	}
 
 	public double secondsToTarget() {
@@ -287,13 +294,32 @@ public final class AssistController {
 		}
 		career = info[0];
 		level = info[1];
+		String careerName = VanillaTradeGen.careerName(profession, career);
 		if (!VanillaTradeGen.hasNextLevel(profession, career, level)) {
-			chat(mc, "This villager is already at max level (no more trades can be unlocked).");
+			chat(mc, careerName + " (Lvl " + level + ") is already at max level — no more trades can be unlocked.");
 			phase = Phase.IDLE;
 			return;
 		}
+		if (Targets.isBookOnly(config.target)) {
+			List<Offer> nextPreview = VanillaTradeGen.previewNextLevel(profession, career, level);
+			boolean hasBook = false;
+			for (Offer o : nextPreview) {
+				if (o.idSell == Targets.enchantedBookId) {
+					hasBook = true;
+					break;
+				}
+			}
+			if (!hasBook) {
+				chat(mc, careerName + " Lvl " + (level + 1) + " unlocks " + nextPreview
+						+ " (no Enchanted Book!). Trade normally to advance to the next book level, then press F7.");
+				phase = Phase.IDLE;
+				return;
+			}
+		}
+		chat(mc, "Detected " + careerName + " Lvl " + level + " -> unlocking Lvl " + (level + 1) + ".");
 		soundCursor = GameClock.soundTotalCount();
 		lastClickSoundTick = 0L;
+		readyClickBeepPlayed = false;
 		nextOptimalClickTick = 0L;
 		lastOptimalHypCount = 0;
 		phase = Phase.COLLECT_SOUNDS;
@@ -329,6 +355,7 @@ public final class AssistController {
 				crackTicks.add(s.serverTick);
 				crackPitches.add(s.pitch);
 				lastClickSoundTick = s.serverTick;
+				readyClickBeepPlayed = false;
 				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
 					launchCrack(mc);
 				}
@@ -352,7 +379,10 @@ public final class AssistController {
 			}
 		} else {
 			for (GameClock.SoundRecord s : fresh) {
-				if (s.isTradeOrClick() && s.serverTick > 0L) lastClickSoundTick = s.serverTick;
+				if (s.isTradeOrClick() && s.serverTick > 0L) {
+					lastClickSoundTick = s.serverTick;
+					readyClickBeepPlayed = false;
+				}
 			}
 			feedTrackerSounds(fresh, false);
 			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
@@ -422,7 +452,17 @@ public final class AssistController {
 			}
 		}
 		long rem = targetTick - now;
-		if (rem <= 0L) return "READY — click payment item NOW!";
+		if (rem <= 0L) {
+			if (!readyClickBeepPlayed && config.audioMetronome) {
+				readyClickBeepPlayed = true;
+				try {
+					Minecraft.getInstance().getSoundManager().play(
+							SimpleSoundInstance.of(SoundEvents.UI_BUTTON_CLICK, 1.8f, 0.25f));
+				} catch (Throwable ignored) {
+				}
+			}
+			return "READY — click payment item NOW!";
+		}
 		return String.format(optimal ? "Wait %.1fs for best split click..." : "Wait %.1fs before next click...", rem / 20.0);
 	}
 
@@ -475,6 +515,7 @@ public final class AssistController {
 				crackTicks.add(s.serverTick);
 				crackPitches.add(s.pitch);
 				lastClickSoundTick = s.serverTick;
+				readyClickBeepPlayed = false;
 				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
 					launchCrack(mc);
 					return;
@@ -568,8 +609,10 @@ public final class AssistController {
 		phase = Phase.PLANNING;
 		window = null;
 		cueLocked = false;
+		planProgressPct.set(0);
+		planWindowsFound.set(0);
 		Metronome.stop();
-		headline = "Searching for best close window...";
+		headline = "Searching for best close window... (0%)";
 		detail = "Target: " + config.target + " (prefer >= " + config.minWindowTicks + " ticks)";
 		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
 
@@ -583,7 +626,8 @@ public final class AssistController {
 		final Targets.Objective obj = this.objective;
 
 		final AtomicBoolean cancel = cancelled;
-		planJob = worker.submit(() -> Planner.search(snapshot, fromTick, horizon, obj, currentCopy, minWidth, cancel::get));
+		planJob = worker.submit(() -> Planner.search(snapshot, fromTick, horizon, obj, currentCopy,
+				minWidth, cancel::get, planProgressPct, planWindowsFound));
 	}
 
 	private void tickPlanning(Minecraft mc) {
@@ -596,6 +640,13 @@ public final class AssistController {
 		feedTrackerSounds(fresh, false);
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+
+		int pct = planProgressPct.get();
+		int found = planWindowsFound.get();
+		headline = "Searching for best close window... (" + pct + "%)";
+		subDetail = found > 0
+				? "Found " + found + " window(s) so far — scanning for >= " + config.minWindowTicks + "t..."
+				: "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
 
 		if (planJob != null && planJob.isDone()) {
 			try {
@@ -712,12 +763,12 @@ public final class AssistController {
 
 		int widthMs = window.width() * 50;
 		headline = String.format("PRESS ESC IN %.2f s (%d ticks)", Math.max(0.0, remSec), Math.max(0L, remTicks));
-		detail = "Window: " + window.width() + " tick" + (window.width() == 1 ? "" : "s") + " (" + widthMs + " ms) -> " + window.wanted;
+		detail = window.width() + "t (" + widthMs + "ms) -> " + window.wanted;
 		subDetail = String.format("Bias %+.1f ms", calibration.biasMs());
 		if (window.alternative != null && !cueLocked) {
 			Planner.Window other = window.alternative;
-			subDetail += String.format(" | %s: switch to %dt window in %.0f s", config.keyWindow, other.width(),
-					Math.max(0L, other.first - GameClock.currentTick()) / 20.0);
+			subDetail += String.format(" | %s: %dt (%dem) in %.0fs", config.keyWindow, other.width(),
+					other.emeraldCost(), Math.max(0L, other.first - GameClock.currentTick()) / 20.0);
 		}
 	}
 

@@ -109,6 +109,18 @@ public final class Targets {
 		throw new IllegalArgumentException("unknown target '" + name + "'");
 	}
 
+	/** True when every comma-separated target in {@code list} requires an Enchanted Book. */
+	public static boolean isBookOnly(String list) {
+		boolean any = false;
+		for (String raw : list.split(",")) {
+			String s = raw.trim().toLowerCase();
+			if (s.isEmpty()) continue;
+			any = true;
+			if (s.startsWith("offer:") || s.startsWith("tool:")) return false;
+		}
+		return any;
+	}
+
 	/** A generated offer list counts when one new offer (not already sold) matches. */
 	public static Offer chosen(List<Offer> generated, Objective objective, List<Offer> current) {
 		for (Offer o : generated) {

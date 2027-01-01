@@ -33,6 +33,7 @@ public final class TargetScreen extends Screen {
 	};
 
 	private static final int ID_BOOK_BASE = 100;
+	private static final int ID_PRESET_BASE = 150;
 	private static final int ID_MIN_WIN = 200;
 	private static final int ID_HORIZON = 201;
 	private static final int ID_AUDIO = 202;
@@ -40,6 +41,13 @@ public final class TargetScreen extends Screen {
 	private static final int ID_START = 300;
 	private static final int ID_PRACTICE = 301;
 	private static final int ID_DONE = 302;
+
+	private static final String[][] QUICK_PRESETS = {
+			{"Top 4", "unbreaking3,efficiency5,silk,fortune3"},
+			{"Mending", "mending"},
+			{"Combat", "sharpness5,looting3,power5,infinity"},
+			{"Armor", "protection4,feather4,respiration3,depth3"}
+	};
 
 	private final AssistConfig config;
 	private final Set<String> selected = new LinkedHashSet<>();
@@ -89,7 +97,14 @@ public final class TargetScreen extends Screen {
 	public void init() {
 		this.buttons.clear();
 		int cx = this.width / 2;
-		int top = Math.max(20, (this.height - 246) / 2);
+		int top = Math.max(12, (this.height - 266) / 2);
+
+		// Quick preset strip
+		int preW = 72;
+		int preStart = cx - (preW * 4 + 3 * 4) / 2;
+		for (int i = 0; i < QUICK_PRESETS.length; i++) {
+			this.buttons.add(new ButtonWidget(ID_PRESET_BASE + i, preStart + i * (preW + 4), top + 16, preW, 17, QUICK_PRESETS[i][0]));
+		}
 
 		int colW = 148;
 		int gap = 8;
@@ -100,11 +115,11 @@ public final class TargetScreen extends Screen {
 			int col = i % 2;
 			int row = i / 2;
 			int x = col == 0 ? leftCol : rightCol;
-			int y = top + 18 + row * 21;
+			int y = top + 38 + row * 21;
 			this.buttons.add(new ButtonWidget(ID_BOOK_BASE + i, x, y, colW, 18, bookLabel(i)));
 		}
 
-		int settingsY = top + 18 + 7 * 21 + 6;
+		int settingsY = top + 38 + 7 * 21 + 5;
 		this.buttons.add(new ButtonWidget(ID_MAX_PRICE, cx - 152, settingsY, 148, 19, maxPriceLabel()));
 		this.buttons.add(new ButtonWidget(ID_MIN_WIN, cx + 4, settingsY, 148, 19, minWinLabel()));
 
@@ -163,6 +178,17 @@ public final class TargetScreen extends Screen {
 				selected.add(key);
 			}
 			button.message = bookLabel(idx);
+			return;
+		}
+		if (id >= ID_PRESET_BASE && id < ID_PRESET_BASE + QUICK_PRESETS.length) {
+			int idx = id - ID_PRESET_BASE;
+			selected.clear();
+			for (String s : QUICK_PRESETS[idx][1].split(",")) selected.add(s.trim());
+			for (ButtonWidget b : this.buttons) {
+				if (b.id >= ID_BOOK_BASE && b.id < ID_BOOK_BASE + BOOKS.length) {
+					b.message = bookLabel(b.id - ID_BOOK_BASE);
+				}
+			}
 			return;
 		}
 		if (id == ID_MAX_PRICE) {
@@ -226,14 +252,14 @@ public final class TargetScreen extends Screen {
 	public void render(int mouseX, int mouseY, float tickDelta) {
 		this.renderBackground();
 		int cx = this.width / 2;
-		int top = Math.max(20, (this.height - 246) / 2);
-		GuiElement.fill(cx - 162, top - 6, cx + 162, top + 240, 0xBB10141A);
+		int top = Math.max(12, (this.height - 266) / 2);
+		GuiElement.fill(cx - 162, top - 6, cx + 162, top + 258, 0xBB10141A);
 
 		String title = "Villager RNG Assist — Select Wanted Books";
 		this.textRenderer.drawWithShadow(title, cx - this.textRenderer.getWidth(title) / 2.0f, top + 2, 0xFFDD44);
 
 		String tip = "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!";
-		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 244, 0xAABBCC);
+		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 262, 0xAABBCC);
 
 		super.render(mouseX, mouseY, tickDelta);
 	}
