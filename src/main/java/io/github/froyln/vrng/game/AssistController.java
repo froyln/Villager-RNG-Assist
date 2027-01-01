@@ -81,6 +81,8 @@ public final class AssistController {
 	private int profession;
 	private int career, level;
 	private List<Offer> initialOffers = new ArrayList<>();
+	private int[] offerUses = new int[0];
+	private int[] offerMaxUses = new int[0];
 	private int disabledOffers, toolUses, maxTradeUses = 7;
 	private Targets.Objective objective;
 
@@ -149,6 +151,18 @@ public final class AssistController {
 
 	public int planProgressPct() {
 		return planProgressPct.get();
+	}
+
+	/** Compact connection / clock health badge for the HUD corner. */
+	public String clockBadge(Minecraft mc) {
+		if (!GameClock.clockFresh()) return "LAG!";
+		if (!GameClock.remote) return "0ms";
+		long rtt = remotePingMs(mc);
+		return rtt > 0 ? (rtt + "ms") : "MP";
+	}
+
+	public boolean isClockStale() {
+		return !GameClock.clockFresh();
 	}
 
 	public double secondsToTarget() {
@@ -569,16 +583,36 @@ public final class AssistController {
 			return;
 		}
 		VillagerScreen vs = (VillagerScreen) mc.screen;
-		int lastIdx = Math.max(0, initialOffers.size() - 1);
-		if (vs.currentPage != lastIdx) {
-			headline = "Switch to the LAST trade (page " + (lastIdx + 1) + "/" + initialOffers.size() + ")!";
-			detail = "Currently on page " + (vs.currentPage + 1) + " — only the LAST trade unlocks the next level!";
-		} else if (headline.startsWith("Switch to the LAST")) {
-			headline = "RNG LOCKED! Take the LAST trade NOW";
-			detail = "IMPORTANT: KEEP THE GUI OPEN after taking the trade!";
+		int page = Math.max(0, Math.min(vs.currentPage, Math.max(0, offerUses.length - 1)));
+		if (page < offerUses.length) {
+			int u = offerUses[page];
+			int m = offerMaxUses[page];
+			// Keep simulator hypotheses synced with whichever trade page the player is about to use!
+			tracker.forEach(s -> {
+				s.toolUses = u;
+				s.maxTradeUses = m;
+			});
+			if (u >= m) {
+				headline = "This trade is LOCKED — switch to an unlocked page!";
+				detail = "Page " + (page + 1) + " is disabled (" + u + "/" + m + " uses).";
+			} else {
+				if (headline.startsWith("This trade is LOCKED")) {
+					headline = "RNG LOCKED! Take ANY unlocked trade NOW";
+					detail = "IMPORTANT: KEEP THE GUI OPEN after taking the trade!";
+				}
+				if (u > 0) {
+					int freshPage = firstUnusedOffer();
+					if (freshPage >= 0) {
+						subDetail = "Tip: page " + (freshPage + 1) + " has 0 uses (100% unlock vs 20% on this page).";
+					}
+				}
+			}
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		boolean tradeHeard = feedTrackerSounds(fresh, true);
+		if (tradeHeard && page < offerUses.length) {
+			offerUses[page]++;
+		}
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
@@ -600,9 +634,19 @@ public final class AssistController {
 			} else {
 				headline = "Trade didn't unlock next level — trade ONCE MORE!";
 				detail = "Keep the GUI open after trading.";
-				subDetail = "Vanilla has a 20% chance on repeat uses; 1st use is 100%.";
+				int freshPage = firstUnusedOffer();
+				subDetail = freshPage >= 0
+						? "Tip: switch to page " + (freshPage + 1) + " (0 uses = 100% unlock)!"
+						: "Vanilla has a 20% chance on repeat uses; 1st use is 100%.";
 			}
 		}
+	}
+
+	private int firstUnusedOffer() {
+		for (int i = 0; i < offerUses.length; i++) {
+			if (offerUses[i] == 0 && offerUses[i] < offerMaxUses[i]) return i;
+		}
+		return -1;
 	}
 
 	private void startPlanning(Minecraft mc) {
@@ -903,6 +947,8 @@ public final class AssistController {
 					}
 				}
 				if (stillPending) {
+					config.reopenSaves++;
+					config.save();
 					PracticeMode.playBeep(mc, 1.4f);
 					chat(mc, "SAVED! Reset paused with " + rem + " ticks left — searching for a new window!");
 					if (tracker.unique()) {
@@ -1020,12 +1066,19 @@ public final class AssistController {
 		TradeOffers list = trader.getOffers(mc.player);
 		if (list == null) return out;
 		int disabled = 0, uses = 0, maxUses = 7;
-		for (TradeOffer r : list) {
+		int[] uArr = new int[list.size()];
+		int[] mArr = new int[list.size()];
+		for (int i = 0; i < list.size(); i++) {
+			TradeOffer r = list.get(i);
 			out.add(VanillaTradeGen.fromRecipe(r));
 			if (r.isDisabled()) disabled++;
-			uses = r.getUses();
-			maxUses = r.getMaxUses();
+			uArr[i] = r.getUses();
+			mArr[i] = r.getMaxUses();
+			uses = uArr[i];
+			maxUses = mArr[i];
 		}
+		this.offerUses = uArr;
+		this.offerMaxUses = mArr;
 		this.disabledOffers = disabled;
 		this.toolUses = uses;
 		this.maxTradeUses = maxUses;

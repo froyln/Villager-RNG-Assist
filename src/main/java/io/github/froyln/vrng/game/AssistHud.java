@@ -86,6 +86,12 @@ public final class AssistHud {
 			headline = String.format("PRESS ESC IN %.2f s (%d ticks)", rem, remTicks);
 		}
 		drawCentered(tr, headline, sw / 2, topY + 5, headColor);
+
+		// Compact clock / RTT health badge in the top-right corner of the panel
+		String badge = ctrl.clockBadge(mc);
+		int badgeColor = ctrl.isClockStale() ? 0xFFFF4444 : 0xFF7799BB;
+		tr.drawWithShadow(badge, left + boxW - tr.getWidth(badge) - 4, topY + 4, badgeColor);
+
 		drawCentered(tr, truncate(tr, ctrl.detail(), boxW - 12), sw / 2, topY + 17, 0xDDDDDD);
 		drawCentered(tr, truncate(tr, ctrl.subDetail(), boxW - 12), sw / 2, topY + 28, 0x99AABB);
 

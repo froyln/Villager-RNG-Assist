@@ -46,16 +46,19 @@ public final class TargetScreen extends Screen {
 			{"Top 4", "unbreaking3,efficiency5,silk,fortune3"},
 			{"Mending", "mending"},
 			{"Combat", "sharpness5,looting3,power5,infinity"},
-			{"Armor", "protection4,feather4,respiration3,depth3"}
+			{"Armor", "protection4,feather4,respiration3,depth3"},
+			{"Dia Pick", "tool:278:15:32:3:34:3"}
 	};
 
 	private final AssistConfig config;
 	private final Set<String> selected = new LinkedHashSet<>();
 	private final List<String> customExtras = new ArrayList<>();
+	private final AssistStats stats;
 	private int maxBookPrice = -1;
 
 	public TargetScreen(AssistConfig config) {
 		this.config = config;
+		this.stats = AssistStats.load();
 		parseExisting(config.target);
 	}
 
@@ -99,11 +102,13 @@ public final class TargetScreen extends Screen {
 		int cx = this.width / 2;
 		int top = Math.max(12, (this.height - 266) / 2);
 
-		// Quick preset strip
-		int preW = 72;
-		int preStart = cx - (preW * 4 + 3 * 4) / 2;
+		// Quick preset strip (5 buttons across 304 px)
+		int preW = 58;
+		int preGap = 3;
+		int totalPreW = QUICK_PRESETS.length * preW + (QUICK_PRESETS.length - 1) * preGap;
+		int preStart = cx - totalPreW / 2;
 		for (int i = 0; i < QUICK_PRESETS.length; i++) {
-			this.buttons.add(new ButtonWidget(ID_PRESET_BASE + i, preStart + i * (preW + 4), top + 16, preW, 17, QUICK_PRESETS[i][0]));
+			this.buttons.add(new ButtonWidget(ID_PRESET_BASE + i, preStart + i * (preW + preGap), top + 16, preW, 17, QUICK_PRESETS[i][0]));
 		}
 
 		int colW = 148;
@@ -183,7 +188,14 @@ public final class TargetScreen extends Screen {
 		if (id >= ID_PRESET_BASE && id < ID_PRESET_BASE + QUICK_PRESETS.length) {
 			int idx = id - ID_PRESET_BASE;
 			selected.clear();
-			for (String s : QUICK_PRESETS[idx][1].split(",")) selected.add(s.trim());
+			customExtras.clear();
+			Set<String> known = new LinkedHashSet<>();
+			for (String[] b : BOOKS) known.add(b[0]);
+			for (String s : QUICK_PRESETS[idx][1].split(",")) {
+				String trimmed = s.trim();
+				if (known.contains(trimmed)) selected.add(trimmed);
+				else if (!trimmed.isEmpty()) customExtras.add(trimmed);
+			}
 			for (ButtonWidget b : this.buttons) {
 				if (b.id >= ID_BOOK_BASE && b.id < ID_BOOK_BASE + BOOKS.length) {
 					b.message = bookLabel(b.id - ID_BOOK_BASE);
@@ -260,6 +272,10 @@ public final class TargetScreen extends Screen {
 
 		String tip = "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!";
 		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 262, 0xAABBCC);
+
+		double bias = VillagerRngAssist.calibration != null ? VillagerRngAssist.calibration.biasMs() : config.manualOffsetMs;
+		String statsLine = stats.summary(config.reopenSaves, bias);
+		this.textRenderer.drawWithShadow(statsLine, cx - this.textRenderer.getWidth(statsLine) / 2.0f, top + 273, 0x88CC99);
 
 		super.render(mouseX, mouseY, tickDelta);
 	}

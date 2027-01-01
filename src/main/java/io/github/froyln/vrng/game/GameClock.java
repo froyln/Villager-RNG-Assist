@@ -178,6 +178,11 @@ public final class GameClock {
 		return RemoteClock.ready();
 	}
 
+	/** True when a WorldTimeS2CPacket arrived within the last 2.5 seconds (server not lagging). */
+	public static boolean clockFresh() {
+		return RemoteClock.fresh(System.nanoTime(), 2_500_000_000L);
+	}
+
 	public static long currentTick() {
 		return RemoteClock.tickNow(System.nanoTime());
 	}

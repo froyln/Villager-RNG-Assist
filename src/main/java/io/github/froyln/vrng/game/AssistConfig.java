@@ -19,6 +19,7 @@ public final class AssistConfig {
 	/** LWJGL key names. */
 	public String keyTarget = "F6", keyAssist = "F7", keyPractice = "F8", keyOffset = "F9", keyWindow = "F10";
 	public String calibrationSamples = "";
+	public int reopenSaves = 0;
 
 	private final File file;
 
@@ -43,6 +44,12 @@ public final class AssistConfig {
 		keyOffset = p.getProperty("keyOffset", keyOffset).trim();
 		keyWindow = p.getProperty("keyWindow", keyWindow).trim();
 		calibrationSamples = p.getProperty("calibrationSamples", "");
+		try {
+			if (p.getProperty("reopenSaves") != null) {
+				reopenSaves = Math.max(0, Integer.parseInt(p.getProperty("reopenSaves").trim()));
+			}
+		} catch (NumberFormatException ignored) {
+		}
 		String t = p.getProperty("target");
 		if (t != null && !t.trim().isEmpty()) {
 			try {
@@ -88,6 +95,7 @@ public final class AssistConfig {
 		p.setProperty("keyOffset", keyOffset);
 		p.setProperty("keyWindow", keyWindow);
 		p.setProperty("calibrationSamples", calibrationSamples);
+		p.setProperty("reopenSaves", String.valueOf(reopenSaves));
 		p.setProperty("target", target);
 		p.setProperty("horizonMinutes", String.valueOf(horizonMinutes));
 		p.setProperty("minWindowTicks", String.valueOf(minWindowTicks));

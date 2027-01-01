@@ -138,4 +138,131 @@ public class CoreTest {
 		assertTrue(Targets.isBookOnly("mending:14,unbreaking3:20"));
 		assertTrue(!Targets.isBookOnly("mending:14,tool:278:15:32:3"));
 	}
+
+	@Test
+	public void tradeFirstUseGuaranteedAndSkipsNextInt5() {
+		Simulator a = new Simulator(4242424242L, -80, 0, true, 40, 70);
+		a.toolUses = 0;
+		long callsBefore = a.calls;
+		a.trade();
+		// 2 nextFloat (pitch) + 1 nextInt(4) = 3 calls; nextInt(5) must NOT be called when toolUses becomes 1!
+		assertEquals(callsBefore + 3, a.calls);
+		assertTrue(a.needsInit);
+		assertEquals(40, a.resetTimer);
+
+		Simulator b = new Simulator(4242424242L, -80, 0, true, 40, 70);
+		b.toolUses = 1;
+		long callsBeforeB = b.calls;
+		b.trade();
+		// 2 nextFloat + 1 nextInt(4) + 1 nextInt(5) = 4 calls (or more if rejection, >= 4)
+		assertTrue(b.calls >= callsBeforeB + 4);
+	}
+
+	@Test
+	public void remoteClockLocksOn20TickPeriodicUpdates() {
+		RemoteClock.clear();
+		assertTrue(!RemoteClock.ready());
+		RemoteClock.anchor(1001L, 1_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		assertTrue(!RemoteClock.ready());
+		RemoteClock.anchor(1021L, 2_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		assertTrue(RemoteClock.ready());
+		assertEquals(1021L, RemoteClock.tickNow(2_000_000_000L));
+		assertEquals(1022L, RemoteClock.tickNow(2_050_000_000L));
+		assertTrue(RemoteClock.fresh(2_500_000_000L, 2_500_000_000L));
+		assertTrue(!RemoteClock.fresh(5_000_000_000L, 2_500_000_000L));
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void fullEndToEndCrackNarrowTradePlanAndVerify() {
+		Simulator.trades = new TradeGen() {
+			@Override
+			public int careerCount(int profession) {
+				return 1;
+			}
+
+			@Override
+			public Result generate(Rng rng, int profession, int career, int level) {
+				boolean mending = rng.nextInt(10) == 0;
+				int price = 10 + rng.nextInt(15);
+				Offer o = new Offer(340, 0, 1, 388, 0, price, Targets.enchantedBookId, 0, 1,
+						mending ? new int[]{70, 1} : new int[]{34, 2});
+				return new Result(java.util.Collections.singletonList(o), false);
+			}
+		};
+		try {
+			// Ground-truth villager with an unknown seed and unknown internal timers
+			Simulator truth = new Simulator(0x123456789ABCL, -80, 2, true, 53, 87);
+			truth.profession = 1;
+			truth.career = 1;
+			truth.level = 1;
+			truth.trading = true;
+			truth.toolUses = 0;
+			truth.maxTradeUses = 7;
+			truth.now = 500L;
+
+			// 1) Simulate 6 human-spaced clicks (~31 ticks apart)
+			long[] ticks = new long[Crack.CRACK_SOUNDS];
+			float[] pitches = new float[Crack.CRACK_SOUNDS];
+			for (int i = 0; i < Crack.CRACK_SOUNDS; i++) {
+				for (int k = 0; k < 31; k++) truth.tick();
+				ticks[i] = truth.now;
+				pitches[i] = truth.click();
+				assertTrue(!Float.isNaN(pitches[i]));
+			}
+			// Note: after ticks[last], truth.now == origin, BEFORE truth.tick() for tick origin.
+
+			// 2) Crack seed from the 6 pitches
+			java.util.Set<Long> seeds = Crack.seeds(ticks, pitches);
+			assertTrue("expected cracked seeds to include truth.seed", seeds.contains(truth.seed));
+
+			// 3) Expand into hypotheses & narrow using optimalClickTick
+			Simulator ctx = new Simulator(0L, -80, 0, true, 40, 70);
+			ctx.profession = 1;
+			ctx.career = 1;
+			ctx.level = 1;
+			ctx.toolUses = 0;
+			ctx.maxTradeUses = 7;
+			long origin = ticks[ticks.length - 1];
+			Tracker tracker = new Tracker(Crack.hypotheses(seeds, origin, ctx), origin, 0, 0);
+
+			int clicks = 0;
+			while (!tracker.unique() && clicks < 15) {
+				long nextClick = Math.max(truth.now + 25L, tracker.optimalClickTick(truth.now + 25L, 60));
+				while (truth.now < nextClick) truth.tick();
+				float p = truth.click();
+				assertTrue(!Float.isNaN(p));
+				truth.tick(); // advance truth through tick nextClick to match tracker.advanceTo(nextClick + 1)
+				tracker.addEvent(Tracker.CLICK, new long[]{nextClick}, p);
+				tracker.advanceTo(nextClick + 1L);
+				clicks++;
+			}
+			assertTrue("expected tracker to converge to unique state", tracker.unique());
+			assertEquals(truth.seed, tracker.sims().get(0).seed);
+
+			// 4) Player takes trade (keeping GUI open)
+			for (int k = 0; k < 10; k++) truth.tick();
+			long tradeTick = truth.now;
+			float tradePitch = truth.trade();
+			truth.tick(); // advance truth through tradeTick to match tracker.advanceTo(tradeTick + 1)
+			tracker.addEvent(Tracker.TRADE, new long[]{tradeTick}, tradePitch);
+			tracker.advanceTo(tradeTick + 1L);
+			assertTrue(tracker.unique());
+			assertTrue(tracker.sims().get(0).needsInit);
+
+			// 5) Plan a Mending <= 20 window and verify closing on truth produces Mending <= 20!
+			Targets.Objective obj = Targets.parse("mending:20");
+			Planner.Window win = Planner.search(tracker.sims(), tradeTick + 20L, 2000, obj,
+					java.util.Collections.emptyList(), 2, () -> false);
+			assertTrue("expected a Mending <= 20 close window", win != null);
+			while (truth.now < win.first) truth.tick();
+			truth.close();
+			for (int i = 0; i < 45 && truth.generated == null; i++) truth.tick();
+			assertTrue(truth.generated != null);
+			Offer got = Targets.chosen(truth.generated.offers, obj, java.util.Collections.emptyList());
+			assertTrue("expected generated offer to match Mending <= 20", got != null);
+		} finally {
+			Simulator.trades = null;
+		}
+	}
 }
