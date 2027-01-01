@@ -244,4 +244,50 @@ public final class Tracker {
 	public void forEach(java.util.function.Consumer<Simulator> fn) {
 		for (Hyp h : hyps) fn.accept(h.sim);
 	}
+
+	/**
+	 * Finds a future tick in [{@code minTick}, {@code minTick + maxScan}] where clicking
+	 * the payment slot best splits the remaining hypotheses (minimizing the largest
+	 * equivalence bucket of resulting pitches). Returns -1 if already unique or empty.
+	 */
+	public long optimalClickTick(long minTick, int maxScan) {
+		if (hyps.size() <= 1) return -1L;
+		// Cap sample size so this stays instantaneous (< 2 ms) even with hundreds of hypotheses.
+		int limit = Math.min(hyps.size(), 256);
+		List<Simulator> sims = new ArrayList<>(limit);
+		int step = Math.max(1, hyps.size() / limit);
+		for (int i = 0; i < hyps.size() && sims.size() < limit; i += step) {
+			Simulator c = hyps.get(i).sim.copy();
+			while (c.now < minTick && !c.lost) c.tick();
+			if (!c.lost) sims.add(c);
+		}
+		if (sims.size() <= 1) return -1L;
+
+		long bestTick = minTick;
+		int bestWorstBucket = sims.size();
+		java.util.HashMap<Integer, Integer> buckets = new java.util.HashMap<>();
+		for (int offset = 0; offset <= maxScan; offset++) {
+			buckets.clear();
+			int silent = 0;
+			for (Simulator s : sims) {
+				Simulator c = s.copy();
+				float p = c.click();
+				if (Float.isNaN(p)) {
+					silent++;
+				} else {
+					int bits = Float.floatToIntBits(p);
+					buckets.merge(bits, 1, Integer::sum);
+				}
+			}
+			int worst = silent;
+			for (int v : buckets.values()) if (v > worst) worst = v;
+			if (worst < bestWorstBucket) {
+				bestWorstBucket = worst;
+				bestTick = minTick + offset;
+				if (worst <= 1) break;
+			}
+			for (Simulator s : sims) if (!s.lost) s.tick();
+		}
+		return bestTick;
+	}
 }

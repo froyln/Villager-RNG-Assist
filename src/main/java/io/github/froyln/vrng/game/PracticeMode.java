@@ -56,7 +56,7 @@ public final class PracticeMode {
 	}
 
 	/** Called every rendered frame. */
-	public void tick(Minecraft mc, boolean audioEnabled) {
+	public void tick(Minecraft mc, boolean audioEnabled, float volume) {
 		if (!active) return;
 		long now = System.nanoTime();
 		long remainingNs = targetNs - now;
@@ -64,7 +64,7 @@ public final class PracticeMode {
 		// Play 4-beat metronome: beats at -1500ms (3), -1000ms (2), -500ms (1), 0ms (GO!)
 		if (audioEnabled && !scheduled && remainingNs <= 2_300_000_000L) {
 			scheduled = true;
-			clipPlaying = Metronome.start(targetNs);
+			clipPlaying = Metronome.start(targetNs, volume);
 		}
 		if (audioEnabled && scheduled && !clipPlaying) {
 			for (int b = 3; b >= 0; b--) {

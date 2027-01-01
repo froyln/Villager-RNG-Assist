@@ -60,7 +60,11 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		k10 = down10;
 
 		if (down6 && !k6) {
-			if (controller.isActive()) {
+			boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+			if (shift) {
+				if (controller.isActive()) controller.stop(mc);
+				mc.openScreen(new io.github.froyln.vrng.game.TargetScreen(config));
+			} else if (controller.isActive()) {
 				AssistController.chat(mc, "Assist is running — press F7 to stop before changing target.");
 			} else {
 				int next = 0;
@@ -72,7 +76,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 				}
 				config.target = Targets.PRESETS[next];
 				config.save();
-				AssistController.chat(mc, "Target: " + config.target + " (F7 to start)");
+				AssistController.chat(mc, "Target: " + config.target + " (F7 to start, Shift+F6 for menu)");
 			}
 		}
 
@@ -128,7 +132,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 	}
 
 	public static void onFrame(Minecraft mc) {
-		if (practice != null && mc.player != null) practice.tick(mc, config.audioMetronome);
+		if (practice != null && mc.player != null) practice.tick(mc, config.audioMetronome, config.metronomeVolume);
 	}
 
 	private static boolean down(String name) {

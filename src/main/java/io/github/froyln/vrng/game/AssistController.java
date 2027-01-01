@@ -84,6 +84,8 @@ public final class AssistController {
 	// Sound collection & cracking
 	private long soundCursor;
 	private long lastClickSoundTick;
+	private long nextOptimalClickTick;
+	private int lastOptimalHypCount;
 	private final List<GameClock.SoundRecord> bufferedSounds = new ArrayList<>();
 	private final List<Long> crackTicks = new ArrayList<>();
 	private final List<Float> crackPitches = new ArrayList<>();
@@ -224,6 +226,8 @@ public final class AssistController {
 		resetTicksRemainingAtClose = 40;
 		generateTargetTick = -1L;
 		lastClickSoundTick = 0L;
+		nextOptimalClickTick = 0L;
+		lastOptimalHypCount = 0;
 	}
 
 	public void tick(Minecraft mc) {
@@ -285,6 +289,8 @@ public final class AssistController {
 		level = info[1];
 		soundCursor = GameClock.soundTotalCount();
 		lastClickSoundTick = 0L;
+		nextOptimalClickTick = 0L;
+		lastOptimalHypCount = 0;
 		phase = Phase.COLLECT_SOUNDS;
 		headline = "Click payment item in/out (~1.5s apart)";
 		detail = "Sounds: 0 / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
@@ -381,11 +387,38 @@ public final class AssistController {
 		}
 	}
 
+	public double clickCooldownFraction() {
+		if (phase != Phase.COLLECT_SOUNDS) return 0.0;
+		if (cracking || catchupJob != null) return 0.5;
+		long now = GameClock.currentTick();
+		long targetTick = lastClickSoundTick > 0L ? lastClickSoundTick + Crack.MIN_GAP : 0L;
+		if (tracker != null && nextOptimalClickTick > targetTick) {
+			targetTick = nextOptimalClickTick;
+		}
+		if (targetTick <= 0L || now >= targetTick) return 1.0;
+		long span = Math.max(1L, targetTick - lastClickSoundTick);
+		return Math.max(0.0, Math.min(1.0, (double) (now - lastClickSoundTick) / span));
+	}
+
 	private String clickCooldownHint() {
 		if (lastClickSoundTick <= 0L) return "READY — click payment item in/out now.";
-		long rem = (lastClickSoundTick + Crack.MIN_GAP) - GameClock.currentTick();
-		if (rem <= 0L) return "READY — click payment item now!";
-		return String.format("Wait %.1fs before next click...", rem / 20.0);
+		long now = GameClock.currentTick();
+		long targetTick = lastClickSoundTick + Crack.MIN_GAP;
+		boolean optimal = false;
+		if (tracker != null) {
+			if (tracker.size() != lastOptimalHypCount || nextOptimalClickTick < targetTick) {
+				lastOptimalHypCount = tracker.size();
+				long opt = tracker.optimalClickTick(Math.max(now + 2L, targetTick), 80);
+				nextOptimalClickTick = opt > 0L ? opt : targetTick;
+			}
+			if (nextOptimalClickTick > targetTick) {
+				targetTick = nextOptimalClickTick;
+				optimal = true;
+			}
+		}
+		long rem = targetTick - now;
+		if (rem <= 0L) return "READY — click payment item NOW!";
+		return String.format(optimal ? "Wait %.1fs for best split click..." : "Wait %.1fs before next click...", rem / 20.0);
 	}
 
 	private void launchCrack(Minecraft mc) {
@@ -641,7 +674,7 @@ public final class AssistController {
 		// Start the clip once and freeze the target so sound and bar stay together.
 		if (!cueLocked && remSec <= 2.3) {
 			cueLocked = true;
-			clipPlaying = config.audioMetronome && Metronome.start(targetCenterNs);
+			clipPlaying = config.audioMetronome && Metronome.start(targetCenterNs, config.metronomeVolume);
 		}
 		if (config.audioMetronome && !clipPlaying && remSec < 2.2) {
 			for (int b = 3; b >= 0; b--) {

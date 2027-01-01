@@ -7,8 +7,9 @@ import net.minecraft.client.render.TextRenderer;
 import net.minecraft.client.render.Window;
 
 /**
- * Renders the Villager RNG Assist coaching panel, rhythm-game timing bar, and
- * miss-recovery alert on top of both the VillagerScreen and the in-game HUD.
+ * Renders the Villager RNG Assist coaching panel, rhythm-game timing bar with 3-2-1-GO
+ * beat lamps, click-cooldown indicator, and miss-recovery alert on top of both the
+ * VillagerScreen and the in-game HUD.
  */
 public final class AssistHud {
 	private AssistHud() {
@@ -17,7 +18,7 @@ public final class AssistHud {
 	public static void renderOnVillagerScreen(Minecraft mc, int screenWidth, int screenHeight,
 			AssistController ctrl) {
 		if (!ctrl.isActive()) return;
-		renderPanel(mc, screenWidth, 8, ctrl);
+		renderPanel(mc, screenWidth, 6, ctrl);
 	}
 
 	public static void renderOnGameGui(Minecraft mc, AssistController ctrl, PracticeMode practice) {
@@ -28,8 +29,6 @@ public final class AssistHud {
 			return;
 		}
 		if (!ctrl.isActive()) return;
-		// When the trade GUI is closed, show the POST_CLOSE alert (HIT or MISS! REOPEN NOW!)
-		// or WAIT_GUI / DONE prompt.
 		if (mc.screen == null) {
 			renderPanel(mc, sw, 12, ctrl);
 		}
@@ -39,16 +38,17 @@ public final class AssistHud {
 		TextRenderer tr = mc.textRenderer;
 		AssistController.Phase p = ctrl.phase();
 
-		int boxW = 300;
-		boolean hasBar = (p == AssistController.Phase.COUNTDOWN)
-				|| (p == AssistController.Phase.POST_CLOSE);
-		int boxH = hasBar ? 58 : 44;
+		int boxW = 310;
+		boolean isCountdown = (p == AssistController.Phase.COUNTDOWN);
+		boolean isPostClose = (p == AssistController.Phase.POST_CLOSE);
+		boolean isCollect = (p == AssistController.Phase.COLLECT_SOUNDS);
+		int boxH = isCountdown ? 70 : (isPostClose || isCollect ? 56 : 44);
 		int left = (sw - boxW) / 2;
 
 		int borderColor = 0xCC44AAFF;
 		int bgColor = 0xCC10141A;
 		int headColor = 0xFFFFFF;
-		if (p == AssistController.Phase.COUNTDOWN && ctrl.window() != null) {
+		if (isCountdown && ctrl.window() != null) {
 			double rem = ctrl.secondsToTarget();
 			if (Math.abs(rem) <= ctrl.window().width() * 0.025) {
 				borderColor = 0xFF55FF55;
@@ -57,13 +57,12 @@ public final class AssistHud {
 				borderColor = 0xFFFFDD33;
 				headColor = 0xFFFF55;
 			}
-		} else if (p == AssistController.Phase.POST_CLOSE) {
+		} else if (isPostClose) {
 			if (ctrl.isCloseHit()) {
 				borderColor = 0xFF44FF44;
 				bgColor = 0xCC0D2412;
 				headColor = 0x55FF55;
 			} else {
-				// Pulse red to catch the player's eye within the 2-second reopen window!
 				boolean pulse = ((System.currentTimeMillis() / 140L) & 1L) == 0L;
 				borderColor = pulse ? 0xFFFF3333 : 0xFFFFAA00;
 				bgColor = pulse ? 0xDD380A0A : 0xDD220808;
@@ -72,14 +71,15 @@ public final class AssistHud {
 		} else if (p == AssistController.Phase.WAIT_TRADE) {
 			borderColor = 0xFF55FF55;
 			headColor = 0x55FF55;
+		} else if (isCollect && ctrl.clickCooldownFraction() >= 1.0) {
+			borderColor = 0xCC55DD88;
 		}
 
-		// Panel background & 1px border
 		GuiElement.fill(left - 1, topY - 1, left + boxW + 1, topY + boxH + 1, borderColor);
 		GuiElement.fill(left, topY, left + boxW, topY + boxH, bgColor);
 
 		String headline = ctrl.headline();
-		if (p == AssistController.Phase.COUNTDOWN && ctrl.window() != null) {
+		if (isCountdown && ctrl.window() != null) {
 			double rem = Math.max(0.0, ctrl.secondsToTarget());
 			long remTicks = Math.max(0L, Math.round(rem * 20.0));
 			headline = String.format("PRESS ESC IN %.2f s (%d ticks)", rem, remTicks);
@@ -88,11 +88,41 @@ public final class AssistHud {
 		drawCentered(tr, truncate(tr, ctrl.detail(), boxW - 12), sw / 2, topY + 17, 0xDDDDDD);
 		drawCentered(tr, truncate(tr, ctrl.subDetail(), boxW - 12), sw / 2, topY + 28, 0x99AABB);
 
-		if (p == AssistController.Phase.COUNTDOWN) {
-			renderTimingBar(left + 12, topY + 41, boxW - 24, 10, ctrl.secondsToTarget(), ctrl.window());
-		} else if (p == AssistController.Phase.POST_CLOSE) {
-			renderGenerateBar(left + 12, topY + 41, boxW - 24, 10, ctrl.secondsUntilGenerate(), ctrl.isCloseHit());
+		if (isCountdown) {
+			double rem = ctrl.secondsToTarget();
+			renderBeatLamps(tr, sw / 2, topY + 40, rem);
+			renderTimingBar(left + 12, topY + 53, boxW - 24, 10, rem, ctrl.window());
+		} else if (isPostClose) {
+			renderGenerateBar(left + 12, topY + 40, boxW - 24, 10, ctrl.secondsUntilGenerate(), ctrl.isCloseHit());
+		} else if (isCollect) {
+			renderCooldownBar(left + 12, topY + 40, boxW - 24, 9, ctrl.clickCooldownFraction());
 		}
+	}
+
+	/** 3 - 2 - 1 - GO! beat lamps that light up in sync with the 500 ms metronome. */
+	private static void renderBeatLamps(TextRenderer tr, int cx, int y, double remSec) {
+		String[] labels = {"3", "2", "1", "GO!"};
+		double[] times = {1.5, 1.0, 0.5, 0.0};
+		int spacing = 46;
+		int startX = cx - (spacing * 3) / 2;
+		for (int i = 0; i < 4; i++) {
+			int x = startX + i * spacing;
+			boolean active = remSec <= times[i] + 0.04 && remSec >= times[i] - 0.35;
+			boolean passed = remSec < times[i] - 0.35;
+			int bg = active ? (i == 3 ? 0xFF2ECC40 : 0xFFFFBB22) : (passed ? 0xFF334455 : 0xFF1D222A);
+			int fg = active ? 0xFF101010 : (passed ? 0xFF8899AA : 0xFF667788);
+			int w = i == 3 ? 26 : 16;
+			GuiElement.fill(x - w / 2, y, x + w / 2, y + 10, bg);
+			tr.draw(labels[i], x - tr.getWidth(labels[i]) / 2, y + 1, fg);
+		}
+	}
+
+	private static void renderCooldownBar(int x, int y, int w, int h, double frac) {
+		GuiElement.fill(x, y, x + w, y + h, 0xFF1D222A);
+		double clamped = Math.max(0.0, Math.min(1.0, frac));
+		int fillW = (int) Math.round(clamped * w);
+		int color = clamped >= 1.0 ? 0xFF33CC66 : 0xFFDDAA33;
+		GuiElement.fill(x, y, x + fillW, y + h, color);
 	}
 
 	/**
@@ -102,13 +132,10 @@ public final class AssistHud {
 	private static void renderTimingBar(int x, int y, int w, int h, double remSec, Planner.Window win) {
 		GuiElement.fill(x, y, x + w, y + h, 0xFF1D222A);
 
-		// Target zone is centered at 20% from the left so the cursor approaches from the right
-		// and overshoots slightly left if late. Span shown: -0.4s .. +2.0s (2.4s total).
 		double minS = -0.4, maxS = 2.0;
 		double span = maxS - minS;
 		int zeroX = x + (int) Math.round((-minS / span) * w);
 
-		// Green window zone
 		double halfWinSec = (win != null ? win.width() * 0.025 : 0.025);
 		int winLeft = x + (int) Math.round(((-halfWinSec - minS) / span) * w);
 		int winRight = x + (int) Math.round(((halfWinSec - minS) / span) * w);
@@ -119,13 +146,11 @@ public final class AssistHud {
 		GuiElement.fill(winLeft, y, winRight, y + h, 0xFF2ECC40);
 		GuiElement.fill(zeroX, y - 1, zeroX + 1, y + h + 1, 0xFFFFFFFF);
 
-		// Beat tick marks at +0.5s, +1.0s, +1.5s
 		for (int b = 1; b <= 3; b++) {
 			int bx = x + (int) Math.round(((b * 0.5 - minS) / span) * w);
 			GuiElement.fill(bx, y + 2, bx + 1, y + h - 2, 0x88FFFFFF);
 		}
 
-		// Moving cursor
 		if (remSec <= maxS && remSec >= minS) {
 			int cx = x + (int) Math.round(((remSec - minS) / span) * w);
 			int cursorColor = Math.abs(remSec) <= halfWinSec ? 0xFF55FF55 : 0xFFFFDD33;
@@ -143,8 +168,8 @@ public final class AssistHud {
 
 	private static void renderPractice(Minecraft mc, int sw, int topY, PracticeMode practice) {
 		TextRenderer tr = mc.textRenderer;
-		int boxW = 300;
-		int boxH = 56;
+		int boxW = 310;
+		int boxH = 68;
 		int left = (sw - boxW) / 2;
 
 		GuiElement.fill(left - 1, topY - 1, left + boxW + 1, topY + boxH + 1, 0xCCFFAA33);
@@ -153,7 +178,9 @@ public final class AssistHud {
 		drawCentered(tr, "PRACTICE MODE — Press SPACE on GO! (F8 to exit)", sw / 2, topY + 5, 0xFFCC44);
 		drawCentered(tr, practice.lastResult(), sw / 2, topY + 17, practice.lastColor());
 		drawCentered(tr, practice.statsLine(), sw / 2, topY + 28, 0xBBBBCC);
-		renderTimingBar(left + 12, topY + 41, boxW - 24, 10, practice.remainingSeconds(), null);
+		double rem = practice.remainingSeconds();
+		renderBeatLamps(tr, sw / 2, topY + 40, rem);
+		renderTimingBar(left + 12, topY + 53, boxW - 24, 10, rem, null);
 	}
 
 	private static void drawCentered(TextRenderer tr, String s, int cx, int y, int color) {

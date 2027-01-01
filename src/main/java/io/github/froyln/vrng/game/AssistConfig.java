@@ -14,6 +14,7 @@ public final class AssistConfig {
 	public int minWindowTicks = 2;
 	public double manualOffsetMs = 0.0;
 	public boolean audioMetronome = true;
+	public float metronomeVolume = 0.7f;
 
 	/** LWJGL key names. */
 	public String keyTarget = "F6", keyAssist = "F7", keyPractice = "F8", keyOffset = "F9", keyWindow = "F10";
@@ -71,6 +72,12 @@ public final class AssistConfig {
 		if (p.getProperty("audioMetronome") != null) {
 			audioMetronome = Boolean.parseBoolean(p.getProperty("audioMetronome").trim());
 		}
+		try {
+			if (p.getProperty("metronomeVolume") != null) {
+				metronomeVolume = Math.max(0.05f, Math.min(1.0f, Float.parseFloat(p.getProperty("metronomeVolume").trim())));
+			}
+		} catch (NumberFormatException ignored) {
+		}
 	}
 
 	public void save() {
@@ -86,6 +93,7 @@ public final class AssistConfig {
 		p.setProperty("minWindowTicks", String.valueOf(minWindowTicks));
 		p.setProperty("manualOffsetMs", String.format(java.util.Locale.ROOT, "%.1f", manualOffsetMs));
 		p.setProperty("audioMetronome", String.valueOf(audioMetronome));
+		p.setProperty("metronomeVolume", String.format(java.util.Locale.ROOT, "%.2f", metronomeVolume));
 		try {
 			File parent = file.getParentFile();
 			if (parent != null) parent.mkdirs();

@@ -67,4 +67,62 @@ public class CoreTest {
 		assertEquals(1, t.size());
 		assertEquals(truth.seed, t.sims().get(0).seed);
 	}
+
+	@Test
+	public void optimalClickTickFindsSplittingTick() {
+		Simulator a = new Simulator(111111111L, -80, 0, true, 40, 25);
+		Simulator b = new Simulator(111111111L, -80, 0, true, 40, 70);
+		a.now = 100L;
+		b.now = 100L;
+		Tracker t = new Tracker(java.util.Arrays.asList(a, b), 100L, 0, 0);
+		long opt = t.optimalClickTick(121L, 60);
+		// randomTickDivider fires at tick 125 on 'a' (consuming nextInt(50)), so clicking >= 126 splits them!
+		assertTrue("expected optimal tick >= 125, got " + opt, opt >= 125L && opt <= 181L);
+	}
+
+	@Test
+	public void plannerFindsWindowAndMatchesSimulatedClose() {
+		// Synthetic trade generator: produces Unbreaking III enchanted book whenever nextInt(8) == 0.
+		Simulator.trades = new TradeGen() {
+			@Override
+			public int careerCount(int profession) {
+				return 1;
+			}
+
+			@Override
+			public Result generate(Rng rng, int profession, int career, int level) {
+				boolean good = rng.nextInt(8) == 0;
+				int price = 10 + rng.nextInt(20);
+				Offer o = new Offer(340, 0, 1, 388, 0, price, Targets.enchantedBookId, 0, 1,
+						good ? new int[]{34, 3} : new int[]{16, 1});
+				return new Result(java.util.Collections.singletonList(o), false);
+			}
+		};
+		try {
+			Simulator truth = new Simulator(555555555L, -80, 0, true, 40, 50);
+			truth.profession = 1;
+			truth.career = 1;
+			truth.level = 1;
+			truth.trading = true;
+			truth.needsInit = true;
+			truth.resetTimer = 40;
+			truth.now = 1000L;
+
+			Targets.Objective obj = Targets.parse("unbreaking3");
+			Planner.Window win = Planner.search(
+					java.util.Collections.singletonList(truth.copy()),
+					1020L, 2000, obj, java.util.Collections.emptyList(), 2, () -> false);
+			assertTrue("expected a matching close window", win != null);
+			assertTrue(win.first >= 1020L);
+
+			// Replay closing on win.first on the truth simulator and confirm we get the exact wanted book!
+			while (truth.now < win.first) truth.tick();
+			truth.close();
+			for (int i = 0; i < 45 && truth.generated == null; i++) truth.tick();
+			assertTrue(truth.generated != null);
+			assertTrue(Targets.chosen(truth.generated.offers, obj, java.util.Collections.emptyList()) != null);
+		} finally {
+			Simulator.trades = null;
+		}
+	}
 }

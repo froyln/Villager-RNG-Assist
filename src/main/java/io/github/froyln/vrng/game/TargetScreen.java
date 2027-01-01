@@ -1,0 +1,201 @@
+package io.github.froyln.vrng.game;
+
+import io.github.froyln.vrng.VillagerRngAssist;
+import net.minecraft.client.gui.GuiElement;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * In-game multi-target & settings screen. Opened via the "RNG Config" button on the
+ * villager trade screen or by pressing Shift+F6 anywhere.
+ */
+public final class TargetScreen extends Screen {
+	private static final String[][] BOOKS = {
+			{"unbreaking3", "Unbreaking III"},
+			{"efficiency5", "Efficiency V"},
+			{"silk", "Silk Touch"},
+			{"fortune3", "Fortune III"},
+			{"mending", "Mending"},
+			{"sharpness5", "Sharpness V"},
+			{"looting3", "Looting III"},
+			{"protection4", "Protection IV"},
+			{"feather4", "Feather Falling IV"},
+			{"respiration3", "Respiration III"},
+			{"depth3", "Depth Strider III"},
+			{"power5", "Power V"},
+			{"infinity", "Infinity"},
+			{"frostwalker2", "Frost Walker II"}
+	};
+
+	private static final int ID_BOOK_BASE = 100;
+	private static final int ID_MIN_WIN = 200;
+	private static final int ID_HORIZON = 201;
+	private static final int ID_AUDIO = 202;
+	private static final int ID_START = 300;
+	private static final int ID_PRACTICE = 301;
+	private static final int ID_DONE = 302;
+
+	private final AssistConfig config;
+	private final Set<String> selected = new LinkedHashSet<>();
+	private final List<String> customExtras = new ArrayList<>();
+
+	public TargetScreen(AssistConfig config) {
+		this.config = config;
+		parseExisting(config.target);
+	}
+
+	private void parseExisting(String raw) {
+		selected.clear();
+		customExtras.clear();
+		if (raw == null) return;
+		Set<String> known = new LinkedHashSet<>();
+		for (String[] b : BOOKS) known.add(b[0]);
+		for (String part : raw.split(",")) {
+			String s = part.trim().toLowerCase();
+			if (s.isEmpty()) continue;
+			if (known.contains(s)) selected.add(s);
+			else customExtras.add(s);
+		}
+		if (selected.isEmpty() && customExtras.isEmpty()) {
+			selected.add("unbreaking3");
+		}
+	}
+
+	@Override
+	public void init() {
+		this.buttons.clear();
+		int cx = this.width / 2;
+		int top = Math.max(24, (this.height - 230) / 2);
+
+		int colW = 148;
+		int gap = 8;
+		int leftCol = cx - colW - gap / 2;
+		int rightCol = cx + gap / 2;
+
+		for (int i = 0; i < BOOKS.length; i++) {
+			int col = i % 2;
+			int row = i / 2;
+			int x = col == 0 ? leftCol : rightCol;
+			int y = top + 20 + row * 22;
+			this.buttons.add(new ButtonWidget(ID_BOOK_BASE + i, x, y, colW, 19, bookLabel(i)));
+		}
+
+		int settingsY = top + 20 + 7 * 22 + 8;
+		int setW = 98;
+		this.buttons.add(new ButtonWidget(ID_MIN_WIN, cx - 152, settingsY, setW, 20, minWinLabel()));
+		this.buttons.add(new ButtonWidget(ID_HORIZON, cx - 49, settingsY, setW, 20, horizonLabel()));
+		this.buttons.add(new ButtonWidget(ID_AUDIO, cx + 54, settingsY, setW, 20, audioLabel()));
+
+		int actionY = settingsY + 26;
+		this.buttons.add(new ButtonWidget(ID_START, cx - 152, actionY, 118, 20, "Save & Start"));
+		this.buttons.add(new ButtonWidget(ID_PRACTICE, cx - 28, actionY, 96, 20, "Practice (F8)"));
+		this.buttons.add(new ButtonWidget(ID_DONE, cx + 74, actionY, 78, 20, "Done"));
+	}
+
+	private String bookLabel(int idx) {
+		boolean on = selected.contains(BOOKS[idx][0]);
+		return (on ? "\u00a7a[x] " : "\u00a77[ ] ") + BOOKS[idx][1];
+	}
+
+	private String minWinLabel() {
+		return "Window: " + config.minWindowTicks + "t (" + (config.minWindowTicks * 50) + "ms)";
+	}
+
+	private String horizonLabel() {
+		return "Search: " + config.horizonMinutes + " min";
+	}
+
+	private String audioLabel() {
+		if (!config.audioMetronome) return "Audio: OFF";
+		return "Audio: " + Math.round(config.metronomeVolume * 100f) + "%";
+	}
+
+	private void commitConfig() {
+		List<String> parts = new ArrayList<>(selected);
+		parts.addAll(customExtras);
+		if (parts.isEmpty()) parts.add("unbreaking3");
+		config.target = String.join(",", parts);
+		config.save();
+	}
+
+	@Override
+	protected void buttonClicked(ButtonWidget button) {
+		int id = button.id;
+		if (id >= ID_BOOK_BASE && id < ID_BOOK_BASE + BOOKS.length) {
+			int idx = id - ID_BOOK_BASE;
+			String key = BOOKS[idx][0];
+			if (selected.contains(key)) {
+				if (selected.size() + customExtras.size() > 1) selected.remove(key);
+			} else {
+				selected.add(key);
+			}
+			button.message = bookLabel(idx);
+			return;
+		}
+		if (id == ID_MIN_WIN) {
+			config.minWindowTicks = (config.minWindowTicks % 3) + 1;
+			button.message = minWinLabel();
+		} else if (id == ID_HORIZON) {
+			int[] opts = {5, 15, 33, 60};
+			int next = opts[0];
+			for (int i = 0; i < opts.length; i++) {
+				if (opts[i] == config.horizonMinutes) {
+					next = opts[(i + 1) % opts.length];
+					break;
+				}
+			}
+			config.horizonMinutes = next;
+			button.message = horizonLabel();
+		} else if (id == ID_AUDIO) {
+			if (!config.audioMetronome) {
+				config.audioMetronome = true;
+				config.metronomeVolume = 0.3f;
+			} else if (config.metronomeVolume < 0.45f) {
+				config.metronomeVolume = 0.5f;
+			} else if (config.metronomeVolume < 0.65f) {
+				config.metronomeVolume = 0.7f;
+			} else if (config.metronomeVolume < 0.9f) {
+				config.metronomeVolume = 1.0f;
+			} else {
+				config.audioMetronome = false;
+			}
+			button.message = audioLabel();
+		} else if (id == ID_START) {
+			commitConfig();
+			this.minecraft.openScreen(null);
+			if (VillagerRngAssist.controller != null) {
+				VillagerRngAssist.controller.start(this.minecraft);
+			}
+		} else if (id == ID_PRACTICE) {
+			commitConfig();
+			this.minecraft.openScreen(null);
+			if (VillagerRngAssist.practice != null && !VillagerRngAssist.practice.isActive()) {
+				VillagerRngAssist.practice.toggle(this.minecraft);
+			}
+		} else if (id == ID_DONE) {
+			commitConfig();
+			this.minecraft.openScreen(null);
+		}
+	}
+
+	@Override
+	public void render(int mouseX, int mouseY, float tickDelta) {
+		this.renderBackground();
+		int cx = this.width / 2;
+		int top = Math.max(24, (this.height - 230) / 2);
+		GuiElement.fill(cx - 162, top - 6, cx + 162, top + 228, 0xBB10141A);
+
+		String title = "Villager RNG Assist — Select Wanted Books";
+		this.textRenderer.drawWithShadow(title, cx - this.textRenderer.getWidth(title) / 2.0f, top + 2, 0xFFDD44);
+
+		String tip = "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!";
+		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 234, 0xAABBCC);
+
+		super.render(mouseX, mouseY, tickDelta);
+	}
+}
