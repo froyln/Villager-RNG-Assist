@@ -270,8 +270,11 @@ public final class TargetScreen extends Screen {
 		String title = "Villager RNG Assist — Select Wanted Books";
 		this.textRenderer.drawWithShadow(title, cx - this.textRenderer.getWidth(title) / 2.0f, top + 2, 0xFFDD44);
 
-		String tip = "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!";
-		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 262, 0xAABBCC);
+		String tip = customExtras.isEmpty()
+				? "Tip: selecting 3-4 books makes 2-3 tick (100-150ms) windows much more common!"
+				: "Active custom target: " + String.join(", ", customExtras);
+		this.textRenderer.drawWithShadow(tip, cx - this.textRenderer.getWidth(tip) / 2.0f, top + 262,
+				customExtras.isEmpty() ? 0xAABBCC : 0x55FF55);
 
 		double bias = VillagerRngAssist.calibration != null ? VillagerRngAssist.calibration.biasMs() : config.manualOffsetMs;
 		String statsLine = stats.summary(config.reopenSaves, bias);

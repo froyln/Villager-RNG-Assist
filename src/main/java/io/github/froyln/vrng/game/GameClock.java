@@ -62,8 +62,16 @@ public final class GameClock {
 
 	public static volatile int lastClickSlot = -1;
 	public static volatile long lastClickNs = 0L;
+	/** Timestamp of the most recent click on result slot 2 (never clobbered by deposit clicks). */
+	public static volatile long lastResultClickNs = 0L;
 
-	/** Rolling RTT samples (ms) measured from ClickSlot -> MenuConfirm on remote servers. */
+	/** Pending click actionIds -> send timestamps for exact ClickSlot -> MenuConfirm RTT matching. */
+	private static final int PENDING_MASK = 15;
+	private static final short[] pendingActionIds = new short[PENDING_MASK + 1];
+	private static final long[] pendingSendNs = new long[PENDING_MASK + 1];
+	private static int pendingCursor;
+
+	/** Rolling RTT samples (ms) measured from matched ClickSlot -> MenuConfirm pairs. */
 	private static final long[] rttSamplesMs = new long[16];
 	private static int rttCount;
 	private static int rttCursor;
@@ -91,9 +99,12 @@ public final class GameClock {
 		lastClientInteractSeq = 0L;
 		lastClickSlot = -1;
 		lastClickNs = 0L;
+		lastResultClickNs = 0L;
 		synchronized (rttSamplesMs) {
 			rttCount = 0;
 			rttCursor = 0;
+			pendingCursor = 0;
+			for (int i = 0; i < pendingSendNs.length; i++) pendingSendNs[i] = 0L;
 		}
 	}
 
@@ -124,13 +135,20 @@ public final class GameClock {
 	}
 
 	/** Called on the Netty thread when InventoryMenuConfirmS2CPacket arrives on the client. */
-	public static void onMenuConfirmPacket(boolean isLocal, long nowNs) {
+	public static void onMenuConfirmPacket(short actionId, boolean isLocal, long nowNs) {
 		if (isLocal) return;
-		long sent = lastClickNs;
-		if (sent <= 0L) return;
-		long deltaMs = (nowNs - sent) / 1_000_000L;
-		if (deltaMs < 1L || deltaMs > 400L) return;
 		synchronized (rttSamplesMs) {
+			long sent = 0L;
+			for (int i = 0; i < pendingActionIds.length; i++) {
+				if (pendingSendNs[i] > 0L && pendingActionIds[i] == actionId) {
+					sent = pendingSendNs[i];
+					pendingSendNs[i] = 0L;
+					break;
+				}
+			}
+			if (sent <= 0L) return;
+			long deltaMs = (nowNs - sent) / 1_000_000L;
+			if (deltaMs < 1L || deltaMs > 400L) return;
 			rttSamplesMs[rttCursor] = deltaMs;
 			rttCursor = (rttCursor + 1) % rttSamplesMs.length;
 			if (rttCount < rttSamplesMs.length) rttCount++;
@@ -169,9 +187,16 @@ public final class GameClock {
 	}
 
 	/** Called when the client sends InventoryMenuClickSlotC2SPacket. */
-	public static void onClientSendClick(int slot, long nowNs) {
+	public static void onClientSendClick(int slot, short actionId, long nowNs) {
 		lastClickSlot = slot;
 		lastClickNs = nowNs;
+		if (slot == 2) lastResultClickNs = nowNs;
+		synchronized (rttSamplesMs) {
+			int idx = pendingCursor & PENDING_MASK;
+			pendingActionIds[idx] = actionId;
+			pendingSendNs[idx] = nowNs;
+			pendingCursor++;
+		}
 	}
 
 	public static boolean ready() {

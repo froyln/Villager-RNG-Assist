@@ -82,7 +82,9 @@ public final class PracticeMode {
 			}
 		}
 
-		boolean down = Keyboard.isKeyDown(Keyboard.KEY_SPACE) || Keyboard.isKeyDown(Keyboard.KEY_E);
+		// Only poll SPACE/E when no screen (e.g. chat) is open so typing never triggers practice hits.
+		boolean down = mc.screen == null
+				&& (Keyboard.isKeyDown(Keyboard.KEY_SPACE) || Keyboard.isKeyDown(Keyboard.KEY_E));
 		if (down && !keyDown && remainingNs < 900_000_000L) {
 			double errMs = (now - targetNs) / 1_000_000.0;
 			// Score consistency around the usual bias, which the real countdown compensates.

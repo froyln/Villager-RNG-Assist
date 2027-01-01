@@ -265,4 +265,38 @@ public class CoreTest {
 			Simulator.trades = null;
 		}
 	}
+
+	@Test
+	public void gameClockRttMatchesActionIdAcrossOverlappingClicks() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		// Click 1 (action 10) at t=1000ms, Click 2 (action 11) at t=1060ms; Confirm for action 10 arrives at t=1080ms.
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(2, (short) 10, 1_000_000_000L);
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(15, (short) 11, 1_060_000_000L);
+		// Deposit click into slot 15 must NOT clobber lastResultClickNs!
+		assertEquals(1_000_000_000L, io.github.froyln.vrng.game.GameClock.lastResultClickNs);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 10, false, 1_080_000_000L);
+		// True RTT for action 10 is 80ms, NOT 20ms (1080 - 1060).
+		assertEquals(80L, io.github.froyln.vrng.game.GameClock.measuredRttMs());
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void gameClockMonotonicSoundCursorSurvivesTrim() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long cursor = io.github.froyln.vrng.game.GameClock.soundTotalCount();
+		for (int i = 0; i < 4200; i++) {
+			io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager.yes", 1.0f, 0, 0, 0, true, i * 1_000_000L);
+			if (i == 4100) {
+				long[] next = new long[1];
+				io.github.froyln.vrng.game.GameClock.soundsSince(cursor, next);
+				cursor = next[0];
+			}
+		}
+		long[] next = new long[1];
+		java.util.List<io.github.froyln.vrng.game.GameClock.SoundRecord> tail =
+				io.github.froyln.vrng.game.GameClock.soundsSince(cursor, next);
+		assertEquals(99, tail.size());
+		assertEquals(4200L, next[0]);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }

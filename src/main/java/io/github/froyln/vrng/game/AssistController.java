@@ -106,6 +106,8 @@ public final class AssistController {
 	private long targetCenterNs;
 	private int lastBeatPlayed = -1;
 	private long closeSeqAtCountdown;
+	private long escPressNs;
+	private boolean escWasDown;
 
 	// Post-close miss detection & reopen recovery
 	private boolean closeHit;
@@ -205,7 +207,7 @@ public final class AssistController {
 		this.phase = Phase.WAIT_GUI;
 		this.headline = "Open villager trade GUI";
 		this.detail = "Target: " + config.target;
-		this.subDetail = "Select the LAST trade and put payment items in the slots.";
+		this.subDetail = "Put payment items in the slots of any unlocked trade.";
 		chat(mc, "Started! Target: " + config.target + " (min window: " + config.minWindowTicks + " ticks)");
 	}
 
@@ -244,6 +246,8 @@ public final class AssistController {
 		window = null;
 		targetCenterNs = 0L;
 		lastBeatPlayed = -1;
+		escPressNs = 0L;
+		escWasDown = false;
 		closeHit = false;
 		actualCloseTick = -1L;
 		missDeltaTicks = 0L;
@@ -453,7 +457,7 @@ public final class AssistController {
 				} else {
 					phase = Phase.WAIT_TRADE;
 					PracticeMode.playBeep(mc, 1.5f);
-					headline = "RNG LOCKED! Take the LAST trade NOW";
+					headline = "RNG LOCKED! Take ANY unlocked trade NOW";
 					detail = "IMPORTANT: KEEP THE GUI OPEN after taking the trade!";
 					subDetail = "No timing needed yet — take the trade whenever you're ready.";
 				}
@@ -607,9 +611,23 @@ public final class AssistController {
 
 	private void tickWaitTrade(Minecraft mc) {
 		if (!(mc.screen instanceof VillagerScreen)) {
-			headline = "GUI closed too early! Reopen villager";
+			if (guiWasOpen) {
+				guiWasOpen = false;
+				if (tracker != null) {
+					long t = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick();
+					tracker.addEvent(Tracker.CLOSE, new long[]{t - 1L, t, t + 1L}, Float.NaN);
+				}
+			}
+			headline = "GUI closed — reopen villager to continue";
 			detail = "Or press F7 to restart.";
 			return;
+		}
+		if (!guiWasOpen) {
+			guiWasOpen = true;
+			if (tracker != null) {
+				long t = GameClock.lastClientInteractEstTick > 0 ? GameClock.lastClientInteractEstTick : GameClock.currentTick();
+				tracker.addEvent(Tracker.OPEN, new long[]{t - 1L, t, t + 1L}, Float.NaN);
+			}
 		}
 		VillagerScreen vs = (VillagerScreen) mc.screen;
 		int page = Math.max(0, Math.min(vs.currentPage, Math.max(0, offerUses.length - 1)));
@@ -756,9 +774,21 @@ public final class AssistController {
 		phase = Phase.COUNTDOWN;
 		lastBeatPlayed = -1;
 		readyChimePlayed = false;
+		escPressNs = 0L;
+		escWasDown = org.lwjgl.input.Keyboard.isKeyDown(org.lwjgl.input.Keyboard.KEY_ESCAPE);
 		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
 		updateTargetCenterNs(mc);
 		chat(mc, "Plan found! " + window + " — press ESC on GO!");
+	}
+
+	/** Called every rendered frame to capture physical Esc keydown at sub-16 ms precision. */
+	public void onFrame(Minecraft mc) {
+		if (phase != Phase.COUNTDOWN) return;
+		boolean down = org.lwjgl.input.Keyboard.isKeyDown(org.lwjgl.input.Keyboard.KEY_ESCAPE);
+		if (down && !escWasDown) {
+			escPressNs = System.nanoTime();
+		}
+		escWasDown = down;
 	}
 
 	private void updateTargetCenterNs(Minecraft mc) {
@@ -882,15 +912,23 @@ public final class AssistController {
 	}
 
 	private void onPlayerClosedGui(Minecraft mc) {
-		long pressNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
-		lastErrorMs = (pressNs - targetCenterNs) / 1_000_000.0;
-		if (pressNs - targetCenterNs < -200_000_000L) Metronome.stop();
-		if (aimSendNs != 0L) {
-			double residual = (pressNs - aimSendNs) / 1_000_000.0;
-			if (Math.abs(residual) <= 350.0) calibration.recordResidualMs(residual);
-			lastErrorMs = residual;
-		} else if (Math.abs(lastErrorMs) <= 350.0) {
-			calibration.recordResidualMs(lastErrorMs);
+		long sendNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
+		// Prefer frame-accurate physical Esc keydown timestamp (avoids 50 ms client-tick quantization).
+		boolean haveKeyPress = escPressNs > 0L && Math.abs(sendNs - escPressNs) < 200_000_000L;
+		if (haveKeyPress) {
+			lastErrorMs = (escPressNs - targetCenterNs) / 1_000_000.0;
+			if (escPressNs - targetCenterNs < -200_000_000L) Metronome.stop();
+			if (Math.abs(lastErrorMs) <= 350.0) calibration.recordResidualMs(lastErrorMs);
+		} else {
+			lastErrorMs = (sendNs - targetCenterNs) / 1_000_000.0;
+			if (sendNs - targetCenterNs < -200_000_000L) Metronome.stop();
+			if (aimSendNs != 0L) {
+				double residual = (sendNs - aimSendNs) / 1_000_000.0;
+				if (Math.abs(residual) <= 350.0) calibration.recordResidualMs(residual);
+				lastErrorMs = residual;
+			} else if (Math.abs(lastErrorMs) <= 350.0) {
+				calibration.recordResidualMs(lastErrorMs);
+			}
 		}
 		config.calibrationSamples = calibration.serialize();
 		config.save();
@@ -991,7 +1029,8 @@ public final class AssistController {
 					: nowTick;
 			long[] openCands = new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L};
 			tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
-			tracker.advanceTo(reopenTick + 1L);
+			// Advance past reopenTick + 1 so all three candidate OPEN branches resolve.
+			tracker.advanceTo(reopenTick + 2L);
 
 			boolean stillPending = false;
 			int rem = 0;
@@ -1083,9 +1122,11 @@ public final class AssistController {
 			if (!s.isTradeOrClick()) continue;
 			// Allow ±1 tick packet-boundary tolerance so pure client-side RemoteClock never drops a valid sound.
 			long[] cands = new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L};
+			// Use lastResultClickNs (slot 2 only) so depositing the item into inventory never clobbers trade detection.
 			boolean recentResultClick = allowTrade && s.isYes()
-					&& GameClock.lastClickSlot == 2
-					&& (s.arrivalNs - GameClock.lastClickNs) < 600_000_000L;
+					&& GameClock.lastResultClickNs > 0L
+					&& (s.arrivalNs - GameClock.lastResultClickNs) >= 0L
+					&& (s.arrivalNs - GameClock.lastResultClickNs) < 600_000_000L;
 			if (recentResultClick) {
 				target.addEvent(Tracker.TRADE, cands, s.pitch);
 				tradeHeard = true;

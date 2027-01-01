@@ -50,12 +50,18 @@ public final class VillagerRngAssist implements ClientModInitializer {
 		if (controller == null) return;
 		if (mc.world == null || mc.player == null) return;
 
-		boolean down6 = down(config.keyTarget);
-		boolean down7 = down(config.keyAssist);
-		boolean down8 = down(config.keyPractice);
-		boolean down9 = down(config.keyOffset);
+		// Ignore hotkeys while typing in chat/sign/anvil or configuring TargetScreen.
+		boolean blockHotkeys = mc.screen instanceof net.minecraft.client.gui.screen.ChatScreen
+				|| mc.screen instanceof net.minecraft.client.gui.screen.inventory.menu.SignEditScreen
+				|| mc.screen instanceof net.minecraft.client.gui.screen.inventory.menu.AnvilScreen
+				|| mc.screen instanceof io.github.froyln.vrng.game.TargetScreen;
 
-		boolean down10 = down(config.keyWindow);
+		boolean down6 = !blockHotkeys && down(config.keyTarget);
+		boolean down7 = !blockHotkeys && down(config.keyAssist);
+		boolean down8 = !blockHotkeys && down(config.keyPractice);
+		boolean down9 = !blockHotkeys && down(config.keyOffset);
+
+		boolean down10 = !blockHotkeys && down(config.keyWindow);
 		if (down10 && !k10) controller.switchWindow(mc);
 		k10 = down10;
 
@@ -132,7 +138,9 @@ public final class VillagerRngAssist implements ClientModInitializer {
 	}
 
 	public static void onFrame(Minecraft mc) {
-		if (practice != null && mc.player != null) practice.tick(mc, config.audioMetronome, config.metronomeVolume);
+		if (mc.player == null) return;
+		if (practice != null) practice.tick(mc, config.audioMetronome, config.metronomeVolume);
+		if (controller != null) controller.onFrame(mc);
 	}
 
 	private static boolean down(String name) {

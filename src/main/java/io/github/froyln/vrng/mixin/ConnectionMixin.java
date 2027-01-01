@@ -33,7 +33,7 @@ public abstract class ConnectionMixin {
 			WorldTimeS2CPacket wt = (WorldTimeS2CPacket) packet;
 			GameClock.onWorldTimePacket(wt.getTime(), wt.getTimeOfDay(), isLocal(), now);
 		} else if (packet instanceof InventoryMenuConfirmS2CPacket) {
-			GameClock.onMenuConfirmPacket(isLocal(), now);
+			GameClock.onMenuConfirmPacket(((InventoryMenuConfirmS2CPacket) packet).getActionId(), isLocal(), now);
 		} else if (packet instanceof SoundEventS2CPacket) {
 			SoundEventS2CPacket p = (SoundEventS2CPacket) packet;
 			SoundEvent s = p.getSound();
@@ -57,7 +57,8 @@ public abstract class ConnectionMixin {
 		if (packet instanceof CloseInventoryMenuC2SPacket) {
 			GameClock.onClientSendClose(now);
 		} else if (packet instanceof InventoryMenuClickSlotC2SPacket) {
-			GameClock.onClientSendClick(((InventoryMenuClickSlotC2SPacket) packet).getSlot(), now);
+			InventoryMenuClickSlotC2SPacket p = (InventoryMenuClickSlotC2SPacket) packet;
+			GameClock.onClientSendClick(p.getSlot(), p.getActionId(), now);
 		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
 			GameClock.onClientSendInteract(now);
 		}
