@@ -66,7 +66,8 @@ public final class AssistController {
 	private volatile String subDetail = "";
 	private AtomicBoolean cancelled = new AtomicBoolean(false);
 	private final ClientTickPhase tickPhase = new ClientTickPhase();
-	private Future<Set<Long>> crackJob;
+	private Future<List<Simulator>> crackJob;
+	private Future<Tracker> catchupJob;
 	private Future<Planner.Window> planJob;
 	private boolean cueLocked, clipPlaying;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
@@ -199,6 +200,7 @@ public final class AssistController {
 	private void cancelJobs() {
 		cancelled.set(true);
 		crackJob = null;
+		catchupJob = null;
 		planJob = null;
 		cueLocked = false;
 		Metronome.stop();
@@ -298,7 +300,7 @@ public final class AssistController {
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker == null) {
 			for (GameClock.SoundRecord s : fresh) {
-				if (cracking) {
+				if (cracking || catchupJob != null) {
 					bufferedSounds.add(s);
 					continue;
 				}
@@ -324,8 +326,12 @@ public final class AssistController {
 				finishCrack(mc);
 				return;
 			}
-			if (cracking) {
-				headline = "Cracking RNG seed...";
+			if (catchupJob != null && catchupJob.isDone()) {
+				finishCatchup(mc);
+				return;
+			}
+			if (cracking || catchupJob != null) {
+				headline = cracking ? "Cracking RNG seed..." : "Syncing state hypotheses...";
 				detail = "Keep clicking slowly (~1.5s apart) to narrow state";
 				subDetail = "Buffered extra sounds: " + bufferedSounds.size();
 			} else {
@@ -392,42 +398,89 @@ public final class AssistController {
 			pitches[i] = crackPitches.get(i);
 		}
 		final long origin = ticks[ticks.length - 1];
+		final Simulator ctx = buildContext(mc, origin);
 		crackedOriginTick = origin;
-		crackJob = worker.submit(() -> Crack.seeds(ticks, pitches));
+		crackJob = worker.submit(() -> {
+			Set<Long> seeds = Crack.seeds(ticks, pitches);
+			if (seeds == null || seeds.isEmpty()) return null;
+			return Crack.hypotheses(seeds, origin, ctx);
+		});
 	}
 
 	private void finishCrack(Minecraft mc) {
-		Set<Long> seeds = null;
+		List<Simulator> hyps = null;
 		try {
-			seeds = crackJob.get();
+			hyps = crackJob.get();
 		} catch (Exception e) {
 			chat(mc, "Seed cracking failed: " + e.getMessage());
 		}
 		crackJob = null;
 		cracking = false;
-		if (seeds == null || seeds.isEmpty()) {
-			chat(mc, "Could not crack seed from those 6 sounds — keep clicking to collect 6 fresh ones.");
-			crackTicks.clear();
-			crackPitches.clear();
+		if (hyps == null || hyps.isEmpty()) {
+			// Sliding window: drop oldest sound and fold in any buffered clicks instead of starting from 0.
+			if (!crackTicks.isEmpty()) {
+				crackTicks.remove(0);
+				crackPitches.remove(0);
+			}
+			List<GameClock.SoundRecord> extra = new ArrayList<>(bufferedSounds);
+			bufferedSounds.clear();
+			for (GameClock.SoundRecord s : extra) {
+				if (s.isAmbient() || !s.isTradeOrClick() || s.serverTick <= 0L) continue;
+				if (!crackTicks.isEmpty()) {
+					long gap = s.serverTick - crackTicks.get(crackTicks.size() - 1);
+					if (gap < Crack.MIN_GAP) continue;
+					if (gap > Crack.MAX_GAP) {
+						crackTicks.clear();
+						crackPitches.clear();
+					}
+				}
+				crackTicks.add(s.serverTick);
+				crackPitches.add(s.pitch);
+				lastClickSoundTick = s.serverTick;
+				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
+					launchCrack(mc);
+					return;
+				}
+			}
+			chat(mc, "Could not crack seed yet — click once more (" + crackTicks.size() + "/" + Crack.CRACK_SOUNDS + " kept).");
+			return;
+		}
+		final List<Simulator> initialHyps = hyps;
+		final List<GameClock.SoundRecord> toReplay = new ArrayList<>(bufferedSounds);
+		bufferedSounds.clear();
+		final long origin = crackedOriginTick;
+		final long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		final int tol = GameClock.remote ? 2 : 1;
+		// Run initial catch-up off the render thread so 28k hypotheses never stutter the client.
+		catchupJob = worker.submit(() -> {
+			Tracker t = new Tracker(initialHyps, origin, tol, 0);
+			feedSoundsInto(t, toReplay, false);
+			if (safeTick > t.now()) t.advanceTo(safeTick);
+			return t;
+		});
+	}
+
+	private void finishCatchup(Minecraft mc) {
+		Tracker t = null;
+		try {
+			t = catchupJob.get();
+		} catch (Exception e) {
+			chat(mc, "State sync failed: " + e.getMessage());
+		}
+		catchupJob = null;
+		if (t == null || t.size() == 0) {
+			chat(mc, "Cracked seed but state diverged — keeping last sounds to retry.");
+			if (!crackTicks.isEmpty()) {
+				crackTicks.remove(0);
+				crackPitches.remove(0);
+			}
 			bufferedSounds.clear();
 			return;
 		}
-		Simulator ctx = buildContext(mc, crackedOriginTick);
-		List<Simulator> hyps = Crack.hypotheses(seeds, crackedOriginTick, ctx);
-		int tol = GameClock.remote ? 2 : 0;
-		tracker = new Tracker(hyps, crackedOriginTick, tol, 0);
+		tracker = t;
 		feedTrackerSounds(bufferedSounds, false);
 		bufferedSounds.clear();
-		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
-		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
-		if (tracker.size() == 0) {
-			chat(mc, "Cracked " + seeds.size() + " seed(s) but state diverged — collecting fresh sounds.");
-			tracker = null;
-			crackTicks.clear();
-			crackPitches.clear();
-		} else {
-			chat(mc, "Cracked! " + tracker.size() + " state hypotheses — keep clicking ~1.5s apart.");
-		}
+		chat(mc, "Cracked! " + tracker.size() + " state hypotheses — keep clicking ~1.5s apart.");
 	}
 
 	private void tickWaitTrade(Minecraft mc) {
@@ -803,25 +856,28 @@ public final class AssistController {
 	}
 
 	private boolean feedTrackerSounds(List<GameClock.SoundRecord> list, boolean allowTrade) {
+		return feedSoundsInto(tracker, list, allowTrade);
+	}
+
+	private static boolean feedSoundsInto(Tracker target, List<GameClock.SoundRecord> list, boolean allowTrade) {
 		boolean tradeHeard = false;
 		for (GameClock.SoundRecord s : list) {
 			if (s.serverTick <= 0L) continue;
 			if (s.isAmbient()) {
-				tracker.addAmbient(s.serverTick, s.pitch);
+				target.addAmbient(s.serverTick, s.pitch);
 				continue;
 			}
 			if (!s.isTradeOrClick()) continue;
-			long[] cands = GameClock.remote
-					? new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L}
-					: new long[]{s.serverTick};
+			// Allow ±1 tick packet-boundary tolerance so pure client-side RemoteClock never drops a valid sound.
+			long[] cands = new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L};
 			boolean recentResultClick = allowTrade && s.isYes()
 					&& GameClock.lastClickSlot == 2
 					&& (s.arrivalNs - GameClock.lastClickNs) < 600_000_000L;
 			if (recentResultClick) {
-				tracker.addEvent(Tracker.TRADE, cands, s.pitch);
+				target.addEvent(Tracker.TRADE, cands, s.pitch);
 				tradeHeard = true;
 			} else {
-				tracker.addEvent(Tracker.CLICK, cands, s.pitch);
+				target.addEvent(Tracker.CLICK, cands, s.pitch);
 			}
 		}
 		return tradeHeard;

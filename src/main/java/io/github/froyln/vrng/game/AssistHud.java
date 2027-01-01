@@ -78,7 +78,13 @@ public final class AssistHud {
 		GuiElement.fill(left - 1, topY - 1, left + boxW + 1, topY + boxH + 1, borderColor);
 		GuiElement.fill(left, topY, left + boxW, topY + boxH, bgColor);
 
-		drawCentered(tr, ctrl.headline(), sw / 2, topY + 5, headColor);
+		String headline = ctrl.headline();
+		if (p == AssistController.Phase.COUNTDOWN && ctrl.window() != null) {
+			double rem = Math.max(0.0, ctrl.secondsToTarget());
+			long remTicks = Math.max(0L, Math.round(rem * 20.0));
+			headline = String.format("PRESS ESC IN %.2f s (%d ticks)", rem, remTicks);
+		}
+		drawCentered(tr, headline, sw / 2, topY + 5, headColor);
 		drawCentered(tr, truncate(tr, ctrl.detail(), boxW - 12), sw / 2, topY + 17, 0xDDDDDD);
 		drawCentered(tr, truncate(tr, ctrl.subDetail(), boxW - 12), sw / 2, topY + 28, 0x99AABB);
 

@@ -48,4 +48,23 @@ public class CoreTest {
 		assertTrue(after.needsInit);
 		assertEquals(25, after.resetTimer);
 	}
+
+	@Test
+	public void trackerToleratesPacketBoundaryTickJitter() {
+		Simulator truth = new Simulator(987654321L, -80, 1, true, 40, 70);
+		truth.now = 500L;
+		Simulator copy = truth.copy();
+		// Advance truth 25 ticks, then simulate a click at tick 525 followed by ticks 525..527
+		for (int i = 0; i < 25; i++) truth.tick();
+		float clickPitch = truth.click();
+		assertTrue(!Float.isNaN(clickPitch));
+		for (int i = 0; i < 3; i++) truth.tick();
+
+		// Feed the click to Tracker with a +1 tick packet-boundary error (labeled 526, candidates 525..527)
+		Tracker t = new Tracker(java.util.Collections.singletonList(copy), 500L, 1, 0);
+		t.addEvent(Tracker.CLICK, new long[]{525L, 526L, 527L}, clickPitch);
+		t.advanceTo(528L);
+		assertEquals(1, t.size());
+		assertEquals(truth.seed, t.sims().get(0).seed);
+	}
 }
