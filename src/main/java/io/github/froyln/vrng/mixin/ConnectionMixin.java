@@ -29,7 +29,8 @@ public abstract class ConnectionMixin {
 	private void vrng$onPacketReceive(ChannelHandlerContext ctx, Packet<?> packet, CallbackInfo ci) {
 		long now = System.nanoTime();
 		if (packet instanceof WorldTimeS2CPacket) {
-			GameClock.onWorldTimePacket(((WorldTimeS2CPacket) packet).getTime(), isLocal(), now);
+			WorldTimeS2CPacket wt = (WorldTimeS2CPacket) packet;
+			GameClock.onWorldTimePacket(wt.getTime(), wt.getTimeOfDay(), isLocal(), now);
 		} else if (packet instanceof SoundEventS2CPacket) {
 			SoundEventS2CPacket p = (SoundEventS2CPacket) packet;
 			SoundEvent s = p.getSound();

@@ -1,23 +1,25 @@
 package io.github.froyln.vrng.core;
 
 /**
- * Estimates the tick clock of a remote server from time update packets.
- * The server sends a time update every 20 ticks with the total world time at the
- * start of that tick (before the world ticks). The packet arrives about 25 ms
- * (half a tick) plus the network delay after the tick start.
+ * Estimates the server tick clock purely from client-received {@code WorldTimeS2CPacket}s
+ * (sent every 20 ticks). Works identically on singleplayer (0-ping) and remote servers,
+ * with no server-side hooks.
  */
 public final class RemoteClock {
 	public static final long TICK_NS = 50_000_000L;
-	public static final long CENTER_NS = 25_000_000L;
+	/** Default assumed latency offset for remote servers. */
+	public static final long REMOTE_CENTER_NS = 25_000_000L;
+	/** Near-zero latency offset for 0-ping / local connections. */
+	public static final long LOCAL_CENTER_NS = 2_000_000L;
 
 	private static final class Anchor {
 		final long tick;
 		final long start;
 		final long arrival;
 
-		Anchor(long tick, long arrival) {
+		Anchor(long tick, long arrival, long centerNs) {
 			this.tick = tick;
-			this.start = arrival - CENTER_NS;
+			this.start = arrival - centerNs;
 			this.arrival = arrival;
 		}
 	}
@@ -39,10 +41,14 @@ public final class RemoteClock {
 		return anchor != null && confirmed;
 	}
 
-	public static synchronized void anchor(long tick, long arrival) {
+	public static void anchor(long tick, long arrival) {
+		anchor(tick, arrival, REMOTE_CENTER_NS);
+	}
+
+	public static synchronized void anchor(long tick, long arrival, long centerNs) {
 		Anchor a = anchor;
 		if (a == null) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, centerNs);
 			confirmed = false;
 			pendingTick = Long.MIN_VALUE;
 			return;
@@ -50,18 +56,18 @@ public final class RemoteClock {
 		long diff = tick - a.tick;
 		if (diff == 0L) return;
 		if (diff > 0L && diff % 20L == 0L) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, centerNs);
 			confirmed = true;
 			pendingTick = Long.MIN_VALUE;
 			return;
 		}
 		if (!confirmed) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, centerNs);
 			pendingTick = Long.MIN_VALUE;
 			return;
 		}
 		if (pendingTick != Long.MIN_VALUE && tick - pendingTick == 20L) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, centerNs);
 			confirmed = true;
 			pendingTick = Long.MIN_VALUE;
 			return;

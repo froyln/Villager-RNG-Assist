@@ -7,9 +7,12 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Tracks the server tick clock (exact integrated server ticks in singleplayer, or
- * {@link RemoteClock} estimates on remote servers) and records timestamped villager sounds
- * and player GUI actions.
+ * Pure client-side tick clock and packet observer.
+ *
+ * <p>Uses ONLY standard client-received packets ({@code WorldTimeS2CPacket},
+ * {@code SoundEventS2CPacket}, {@code CustomSoundEventS2CPacket}) and client-sent
+ * packets. Treats singleplayer identically to a 0-ping server—no server hooks or
+ * server-side world access.
  */
 public final class GameClock {
 	public static final class SoundRecord {
@@ -42,25 +45,19 @@ public final class GameClock {
 		}
 	}
 
-	private static final int SRV_MASK = 8191;
-	private static final long[] serverStartNs = new long[SRV_MASK + 1];
-	public static volatile long serverTick;
+	/** True when connected to a remote server; false on 0-ping local connections. */
 	public static volatile boolean remote;
+	/** Latest time-of-day received in WorldTimeS2CPacket (negative means daylight cycle is stopped). */
+	public static volatile long packetTimeOfDay = -1L;
+	public static volatile boolean packetDaylightStopped;
 
-	/** Exact server tick when the integrated server processed CloseInventoryMenuC2SPacket. */
-	public static volatile long lastServerCloseTick = -1L;
-	public static volatile long lastServerCloseSeq = 0L;
-
-	/** Exact server tick when the integrated server processed PlayerInteractEntityC2SPacket. */
-	public static volatile long lastServerInteractTick = -1L;
-	public static volatile long lastServerInteractSeq = 0L;
-
-	/** Client-side send timestamps for close & interact packets (works in SP and MP). */
+	/** Client-side send timestamps for close & interact packets. */
 	public static volatile long lastClientCloseNs = 0L;
 	public static volatile long lastClientCloseEstTick = -1L;
 	public static volatile long lastClientCloseSeq = 0L;
 
 	public static volatile long lastClientInteractNs = 0L;
+	public static volatile long lastClientInteractEstTick = -1L;
 	public static volatile long lastClientInteractSeq = 0L;
 
 	public static volatile int lastClickSlot = -1;
@@ -77,48 +74,27 @@ public final class GameClock {
 			sounds.clear();
 			soundBaseIndex = 0L;
 		}
-		serverTick = 0L;
 		remote = false;
+		packetTimeOfDay = -1L;
+		packetDaylightStopped = false;
 		RemoteClock.clear();
-		lastServerCloseTick = -1L;
-		lastServerCloseSeq = 0L;
-		lastServerInteractTick = -1L;
-		lastServerInteractSeq = 0L;
 		lastClientCloseNs = 0L;
 		lastClientCloseEstTick = -1L;
 		lastClientCloseSeq = 0L;
 		lastClientInteractNs = 0L;
+		lastClientInteractEstTick = -1L;
 		lastClientInteractSeq = 0L;
 		lastClickSlot = -1;
 		lastClickNs = 0L;
 	}
 
-	/** Called at HEAD of MinecraftServer.tick() on the integrated server thread. */
-	public static void onIntegratedServerTickStart() {
-		remote = false;
-		long n = serverTick + 1L;
-		serverStartNs[(int) (n & SRV_MASK)] = System.nanoTime();
-		serverTick = n;
-	}
-
-	/** Called at HEAD of ServerPlayNetworkHandler.handleCloseInventoryMenu() on the server thread. */
-	public static void onIntegratedServerCloseMenu() {
-		lastServerCloseTick = serverTick;
-		lastServerCloseSeq++;
-	}
-
-	/** Called at HEAD of ServerPlayNetworkHandler.handleInteractEntity() on the server thread. */
-	public static void onIntegratedServerInteractEntity() {
-		lastServerInteractTick = serverTick;
-		lastServerInteractSeq++;
-	}
-
 	/** Called on the Netty thread when WorldTimeS2CPacket arrives on the client. */
-	public static void onWorldTimePacket(long totalWorldTime, boolean isLocal, long nowNs) {
-		if (!isLocal) {
-			remote = true;
-			RemoteClock.anchor(totalWorldTime + 1L, nowNs);
-		}
+	public static void onWorldTimePacket(long totalWorldTime, long timeOfDay, boolean isLocal, long nowNs) {
+		remote = !isLocal;
+		packetDaylightStopped = timeOfDay < 0L;
+		packetTimeOfDay = Math.abs(timeOfDay);
+		long centerNs = isLocal ? RemoteClock.LOCAL_CENTER_NS : RemoteClock.REMOTE_CENTER_NS;
+		RemoteClock.anchor(totalWorldTime + 1L, nowNs, centerNs);
 	}
 
 	/** Called on the Netty thread when a villager sound packet arrives on the client. */
@@ -127,7 +103,7 @@ public final class GameClock {
 		if (!path.startsWith("entity.villager.")) return;
 		if (!(path.endsWith(".ambient") || path.endsWith(".trading")
 				|| path.endsWith(".yes") || path.endsWith(".no"))) return;
-		if (!isLocal) remote = true;
+		remote = !isLocal;
 		long tick = serverTickAt(nowNs);
 		synchronized (sounds) {
 			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
@@ -136,6 +112,45 @@ public final class GameClock {
 				soundBaseIndex += 1024L;
 			}
 		}
+	}
+
+	/** Called when the client sends CloseInventoryMenuC2SPacket. */
+	public static void onClientSendClose(long nowNs) {
+		lastClientCloseNs = nowNs;
+		long cur = serverTickAt(nowNs);
+		lastClientCloseEstTick = cur > 0 ? cur + 1L : -1L;
+		lastClientCloseSeq++;
+	}
+
+	/** Called when the client sends PlayerInteractEntityC2SPacket. */
+	public static void onClientSendInteract(long nowNs) {
+		lastClientInteractNs = nowNs;
+		long cur = serverTickAt(nowNs);
+		lastClientInteractEstTick = cur > 0 ? cur + 1L : -1L;
+		lastClientInteractSeq++;
+	}
+
+	/** Called when the client sends InventoryMenuClickSlotC2SPacket. */
+	public static void onClientSendClick(int slot, long nowNs) {
+		lastClickSlot = slot;
+		lastClickNs = nowNs;
+	}
+
+	public static boolean ready() {
+		return RemoteClock.ready();
+	}
+
+	public static long currentTick() {
+		return RemoteClock.tickNow(System.nanoTime());
+	}
+
+	/** Estimated nanoTime at which server tick {@code tick} starts. */
+	public static long startTimeNs(long tick) {
+		return RemoteClock.startOf(tick);
+	}
+
+	public static long serverTickAt(long nano) {
+		return RemoteClock.tickNow(nano);
 	}
 
 	/** Monotonic total count of villager sounds recorded since connect. */
@@ -155,60 +170,5 @@ public final class GameClock {
 			int from = (int) (start - soundBaseIndex);
 			return new ArrayList<>(sounds.subList(from, sounds.size()));
 		}
-	}
-
-	/** Called when the client sends CloseInventoryMenuC2SPacket. */
-	public static void onClientSendClose(long nowNs) {
-		lastClientCloseNs = nowNs;
-		// Packet sent during tick T is processed by the server at the start of tick T+1.
-		long cur = serverTickAt(nowNs);
-		lastClientCloseEstTick = cur > 0 ? cur + 1L : -1L;
-		lastClientCloseSeq++;
-	}
-
-	/** Called when the client sends PlayerInteractEntityC2SPacket. */
-	public static void onClientSendInteract(long nowNs) {
-		lastClientInteractNs = nowNs;
-		lastClientInteractSeq++;
-	}
-
-	/** Called when the client sends InventoryMenuClickSlotC2SPacket. */
-	public static void onClientSendClick(int slot, long nowNs) {
-		lastClickSlot = slot;
-		lastClickNs = nowNs;
-	}
-
-	public static boolean ready() {
-		return remote ? RemoteClock.ready() : serverTick > 0L;
-	}
-
-	public static long currentTick() {
-		return remote ? RemoteClock.tickNow(System.nanoTime()) : serverTick;
-	}
-
-	/** Estimated nanoTime at which server tick {@code tick} starts. */
-	public static long startTimeNs(long tick) {
-		if (remote) return RemoteClock.startOf(tick);
-		long last = serverTick;
-		if (last <= 0L) return 0L;
-		if (tick <= last && tick > last - SRV_MASK) {
-			long t = serverStartNs[(int) (tick & SRV_MASK)];
-			if (t != 0L) return t;
-		}
-		long lastStart = serverStartNs[(int) (last & SRV_MASK)];
-		return lastStart + (tick - last) * 50_000_000L;
-	}
-
-	public static long serverTickAt(long nano) {
-		if (remote) return RemoteClock.tickNow(nano);
-		long last = serverTick;
-		if (last <= 0L) return -1L;
-		long oldest = Math.max(1L, last - SRV_MASK + 2L);
-		for (long s = last; s >= oldest; --s) {
-			long t0 = serverStartNs[(int) (s & SRV_MASK)];
-			if (t0 == 0L) break;
-			if (t0 <= nano) return s;
-		}
-		return last;
 	}
 }

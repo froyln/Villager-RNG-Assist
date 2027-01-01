@@ -95,19 +95,14 @@ public final class AssistController {
 	private long targetCenterNs;
 	private int lastBeatPlayed = -1;
 	private long closeSeqAtCountdown;
-	private long serverCloseSeqAtCountdown;
-	private long serverInteractSeqAtClose;
 
 	// Post-close miss detection & reopen recovery
 	private boolean closeHit;
-	private boolean serverCloseConfirmed;
 	private long actualCloseTick;
 	private long missDeltaTicks;
 	private int resetTicksRemainingAtClose;
 	private long generateTargetTick;
 	private double lastErrorMs;
-	private List<Simulator> simsAtCloseSnapshot;
-	private long simsAtCloseTick;
 
 	public AssistController(AssistConfig config, TimingCalibration calibration) {
 		this.config = config;
@@ -222,13 +217,10 @@ public final class AssistController {
 		targetCenterNs = 0L;
 		lastBeatPlayed = -1;
 		closeHit = false;
-		serverCloseConfirmed = false;
 		actualCloseTick = -1L;
 		missDeltaTicks = 0L;
 		resetTicksRemainingAtClose = 40;
 		generateTargetTick = -1L;
-		simsAtCloseSnapshot = null;
-		simsAtCloseTick = 0L;
 		lastClickSoundTick = 0L;
 	}
 
@@ -525,7 +517,6 @@ public final class AssistController {
 		phase = Phase.COUNTDOWN;
 		lastBeatPlayed = -1;
 		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
-		serverCloseSeqAtCountdown = GameClock.lastServerCloseSeq;
 		updateTargetCenterNs(mc);
 		chat(mc, "Plan found! " + window + " — press ESC on GO!");
 	}
@@ -623,8 +614,8 @@ public final class AssistController {
 
 	private void handleEarlyClose(Minecraft mc) {
 		// Player closed during PLANNING; treat as a miss so they can reopen right away!
-		long closeTick = !GameClock.remote && GameClock.lastServerCloseTick > 0
-				? GameClock.lastServerCloseTick
+		long closeTick = GameClock.lastClientCloseEstTick > 0
+				? GameClock.lastClientCloseEstTick
 				: Math.max(tracker.now(), GameClock.currentTick());
 		enterPostClose(mc, closeTick, false, 0L);
 	}
@@ -643,19 +634,9 @@ public final class AssistController {
 		config.calibrationSamples = calibration.serialize();
 		config.save();
 
-		long closeTick;
-		serverCloseConfirmed = false;
-		if (!GameClock.remote) {
-			// Integrated server: exact tick when ServerPlayNetworkHandler processed the close!
-			if (GameClock.lastServerCloseSeq != serverCloseSeqAtCountdown && GameClock.lastServerCloseTick > 0) {
-				closeTick = GameClock.lastServerCloseTick;
-				serverCloseConfirmed = true;
-			} else {
-				closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
-			}
-		} else {
-			closeTick = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick() + 1L;
-		}
+		long closeTick = GameClock.lastClientCloseEstTick > 0
+				? GameClock.lastClientCloseEstTick
+				: GameClock.currentTick() + 1L;
 
 		boolean hit = evaluateCloseHit(closeTick);
 		long delta = closeDelta(closeTick, hit);
@@ -665,8 +646,7 @@ public final class AssistController {
 
 	private boolean evaluateCloseHit(long closeTick) {
 		if (window != null && window.contains(closeTick)) return true;
-		List<Simulator> sims = simsAtCloseSnapshot != null ? simsAtCloseSnapshot
-				: (tracker != null ? tracker.sims() : null);
+		List<Simulator> sims = tracker != null ? tracker.sims() : null;
 		if (sims != null && !sims.isEmpty()) {
 			List<Offer> alt = Planner.outcomeAt(sims, closeTick);
 			if (alt != null && Targets.chosen(alt, objective, initialOffers) != null) return true;
@@ -696,15 +676,10 @@ public final class AssistController {
 		closeHit = hit;
 		actualCloseTick = closeTick;
 		missDeltaTicks = delta;
-		serverInteractSeqAtClose = GameClock.lastServerInteractSeq;
 
-		// Snapshot tracker before CLOSE so if the integrated server confirms a different
-		// exact tick 1 tick later, we can re-anchor cleanly with zero drift.
+		// Record CLOSE in tracker so if they reopen we know the remaining resetTimer!
 		resetTicksRemainingAtClose = 40;
 		if (tracker != null && tracker.size() > 0) {
-			simsAtCloseSnapshot = new ArrayList<>();
-			for (Simulator s : tracker.sims()) simsAtCloseSnapshot.add(s.copy());
-			simsAtCloseTick = tracker.now();
 			resetTicksRemainingAtClose = Math.max(1, tracker.sims().get(0).resetTimer);
 			long[] closeCands = GameClock.remote
 					? new long[]{closeTick - 1L, closeTick, closeTick + 1L}
@@ -736,28 +711,6 @@ public final class AssistController {
 	}
 
 	private void tickPostClose(Minecraft mc) {
-		// In singleplayer, the integrated server processes CloseInventoryMenuC2SPacket on the
-		// server tick right after the client sends it. Reconcile if it differed from our estimate!
-		if (!GameClock.remote && !serverCloseConfirmed
-				&& GameClock.lastServerCloseSeq != serverCloseSeqAtCountdown
-				&& GameClock.lastServerCloseTick > 0L) {
-			serverCloseConfirmed = true;
-			long exact = GameClock.lastServerCloseTick;
-			if (exact != actualCloseTick) {
-				actualCloseTick = exact;
-				closeHit = evaluateCloseHit(exact);
-				missDeltaTicks = closeDelta(exact, closeHit);
-				generateTargetTick = exact + resetTicksRemainingAtClose;
-				if (simsAtCloseSnapshot != null && !simsAtCloseSnapshot.isEmpty()) {
-					List<Simulator> rebuilt = new ArrayList<>();
-					for (Simulator s : simsAtCloseSnapshot) rebuilt.add(s.copy());
-					tracker = new Tracker(rebuilt, simsAtCloseTick, 0, 0);
-					tracker.addEvent(Tracker.CLOSE, new long[]{exact}, Float.NaN);
-				}
-				applyPostCloseBanner(mc, exact, closeHit, missDeltaTicks);
-			}
-		}
-
 		// Keep feeding ambient sounds
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
@@ -771,10 +724,8 @@ public final class AssistController {
 		// Did the player reopen the trade GUI in time to save a miss?
 		if (!closeHit && (mc.screen instanceof VillagerScreen)) {
 			if (nowTick < generateTargetTick - 1L && tracker != null && tracker.size() > 0) {
-				long reopenTick = (!GameClock.remote
-						&& GameClock.lastServerInteractSeq != serverInteractSeqAtClose
-						&& GameClock.lastServerInteractTick >= actualCloseTick)
-						? GameClock.lastServerInteractTick
+				long reopenTick = GameClock.lastClientInteractEstTick >= actualCloseTick
+						? GameClock.lastClientInteractEstTick
 						: nowTick;
 				long[] openCands = GameClock.remote
 						? new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L}
@@ -885,9 +836,9 @@ public final class AssistController {
 		ctx.toolUses = toolUses;
 		ctx.maxTradeUses = maxTradeUses;
 		long nowServer = GameClock.currentTick();
-		long worldTime = mc.world.getTimeOfDay();
+		long worldTime = GameClock.packetTimeOfDay >= 0L ? GameClock.packetTimeOfDay : mc.world.getTimeOfDay();
 		ctx.worldTime = worldTime + (originTick - nowServer);
-		ctx.timeStopped = !mc.world.getGameRules().getBoolean("doDaylightCycle");
+		ctx.timeStopped = GameClock.packetDaylightStopped;
 		ctx.hasSkyLight = mc.world.dimension.hasSkyLight();
 		ctx.raining = mc.world.isRaining();
 		ctx.biomeCanRain = mc.world.getBiome(new BlockPos(mc.player.x, mc.player.y, mc.player.z)).isRainy();

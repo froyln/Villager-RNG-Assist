@@ -3,12 +3,8 @@
   "minVersion": "0.8",
   "package": "io.github.froyln.vrng.mixin",
   "compatibilityLevel": "JAVA_8",
-  "mixins": [
-    "MinecraftServerMixin",
-    "ServerPlayNetworkHandlerMixin",
-    "ConnectionMixin"
-  ],
   "client": [
+    "ConnectionMixin",
     "MinecraftMixin",
     "VillagerScreenMixin",
     "GameGuiMixin"
