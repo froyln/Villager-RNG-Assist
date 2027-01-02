@@ -412,9 +412,9 @@ public final class AssistController {
 		nextOptimalClickTick = 0L;
 		lastOptimalHypCount = 0;
 		phase = Phase.COLLECT_SOUNDS;
-		headline = "Click payment item in/out (~1.5s apart)";
+		headline = "Put the payment in, take it out, repeat (~1.5s)";
 		detail = "Sounds: 0 / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
-		subDetail = "Take your time — you do NOT need exact timing here.";
+		subDetail = "Only putting it in makes the sound that counts. No exact timing needed.";
 	}
 
 	private void tickCollectSounds(Minecraft mc) {
@@ -483,7 +483,7 @@ public final class AssistController {
 				detail = "Keep clicking slowly (~1.5s apart) to narrow state";
 				subDetail = "Buffered extra sounds: " + bufferedSounds.size();
 			} else {
-				headline = "Click payment item in/out (~1.5s apart)";
+				headline = "Put the payment in, take it out, repeat (~1.5s)";
 				detail = "Sounds: " + crackTicks.size() + " / " + Crack.CRACK_SOUNDS + " (to crack RNG)";
 				subDetail = clickCooldownHint();
 			}
@@ -595,7 +595,7 @@ public final class AssistController {
 	}
 
 	private String clickCooldownHint() {
-		if (lastClickSoundTick <= 0L) return "READY — click payment item in/out now.";
+		if (lastClickSoundTick <= 0L) return "READY — put the payment in now.";
 		long now = GameClock.currentTick();
 		long targetTick = lastClickSoundTick + Crack.MIN_GAP;
 		boolean optimal = false;
@@ -620,7 +620,7 @@ public final class AssistController {
 				} catch (Throwable ignored) {
 				}
 			}
-			return "READY — click payment item NOW!";
+			return "READY — put the payment in NOW!";
 		}
 		return String.format(optimal ? "Wait %.1fs for best split click..." : "Wait %.1fs before next click...", rem / 20.0);
 	}
@@ -1166,7 +1166,7 @@ public final class AssistController {
 			}
 			headline = String.format("HIT! (%+.0f ms) Keep GUI closed!", lastErrorMs);
 			detail = "New trades generating in 2.0s -> " + (window != null ? window.wanted : "");
-			subDetail = "Do NOT reopen until the countdown finishes.";
+			subDetail = "Do NOT reopen or walk until the countdown finishes.";
 			chat(mc, String.format("HIT on tick %d (%+.1f ms)! Keep GUI closed for 2 seconds.", closeTick, lastErrorMs));
 		} else {
 			PracticeMode.playBeep(mc, 0.5f);
@@ -1262,7 +1262,7 @@ public final class AssistController {
 				if (got != null) {
 					chat(mc, "SUCCESS! Got: " + got);
 				} else {
-					chat(mc, "Generated: " + added);
+					chat(mc, "Generated: " + added + (closeHit ? " — not the predicted trade. Usual causes: server lag, or someone or something moved near the villager." : ""));
 				}
 				phase = Phase.IDLE;
 			}
