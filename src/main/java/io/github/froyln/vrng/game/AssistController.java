@@ -76,6 +76,8 @@ public final class AssistController {
 	private boolean guiWasOpen;
 	private boolean tradeUnlockedReset;
 	private int lastKnownResetTimer;
+	/** Close count when the reset was last known to be paused; any later close ends that. */
+	private long pausedCloseSeq = -1L;
 	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
 	private boolean tradePending;
 	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
@@ -203,7 +205,12 @@ public final class AssistController {
 			chat(mc, "No villager within 4.5 blocks. Stand next to a villager and press F7.");
 			return;
 		}
+		// Restarting, say with other targets, must not forget a level that is already unlocked.
+		boolean stillPaused = tradeUnlockedReset && v == this.villager && mc.screen instanceof VillagerScreen
+				&& GameClock.lastClientCloseSeq == pausedCloseSeq;
+		int timer = lastKnownResetTimer;
 		resetState();
+		if (stillPaused) setPausedReset(timer);
 		this.villager = v;
 		this.site = new double[]{v.x, v.y, v.z};
 		this.profession = v.getProfession();
@@ -388,6 +395,7 @@ public final class AssistController {
 			detail = "Or press F7 to restart.";
 			return;
 		}
+		if (restartIfLevelledUp(mc)) return;
 		if (!guiWasOpen) {
 			guiWasOpen = true;
 			if (tracker != null) {
@@ -486,8 +494,7 @@ public final class AssistController {
 		if (page < 0) return;
 		if (cracking || catchupJob != null) tradePending = true; // replayed from the buffer
 		if (++offerUses[page] == 1) {
-			tradeUnlockedReset = true;
-			lastKnownResetTimer = 40;
+			setPausedReset(40);
 			chat(mc, "Next level unlocked already — keep the GUI open and keep clicking to lock the RNG.");
 		}
 	}
@@ -647,6 +654,7 @@ public final class AssistController {
 			detail = "Or press F7 to restart.";
 			return;
 		}
+		if (restartIfLevelledUp(mc)) return;
 		if (!guiWasOpen) {
 			guiWasOpen = true;
 			if (tracker != null) {
@@ -680,8 +688,7 @@ public final class AssistController {
 
 		if (tracker.size() == 0) {
 			if (tradePending && page >= 0 && offerUses[page] == 1) {
-				tradeUnlockedReset = true; // a first use always unlocks
-				lastKnownResetTimer = 40;
+				setPausedReset(40); // a first use always unlocks
 			}
 			relock(mc, "Lost RNG sync during trade — click payment item to re-sync!");
 			return;
@@ -723,6 +730,27 @@ public final class AssistController {
 		return -1;
 	}
 
+	/** The next level is unlocked and waits, with {@code timer} ticks left, for the GUI to close. */
+	private void setPausedReset(int timer) {
+		tradeUnlockedReset = true;
+		lastKnownResetTimer = timer;
+		pausedCloseSeq = GameClock.lastClientCloseSeq;
+	}
+
+	/**
+	 * Restarts when the villager gained a level behind our back, for example because the GUI was
+	 * closed for two seconds while collecting sounds: career level and offers are outdated.
+	 */
+	private boolean restartIfLevelledUp(Minecraft mc) {
+		TradeOffers list = ((VillagerScreen) mc.screen).getTrader().getOffers(mc.player);
+		if (list == null || list.size() <= initialOffers.size()) return false;
+		relock(mc, "The villager unlocked new trades meanwhile — starting over with them.");
+		tradeUnlockedReset = false;
+		guiWasOpen = false;
+		phase = Phase.WAIT_GUI;
+		return true;
+	}
+
 	/** Starts over from sound collection, keeping what is known about the villager and its reset. */
 	private void relock(Minecraft mc, String why) {
 		cancelJobs();
@@ -740,8 +768,7 @@ public final class AssistController {
 
 	private void startPlanning(Minecraft mc) {
 		phase = Phase.PLANNING;
-		tradeUnlockedReset = true;
-		lastKnownResetTimer = tracker.sims().get(0).resetTimer;
+		setPausedReset(tracker.sims().get(0).resetTimer);
 		tradePending = false;
 		replan = false;
 		window = null;
@@ -1080,7 +1107,7 @@ public final class AssistController {
 		}
 		if (reopenTick >= 0L && (tracker == null || tracker.size() == 0)) {
 			// The villager did something unpredictable while closed, but the reset is paused all the same.
-			lastKnownResetTimer = (int) Math.max(1L, generateTargetTick - reopenTick);
+			setPausedReset((int) Math.max(1L, generateTargetTick - reopenTick));
 			relock(mc, "Reset paused, but the villager moved — click payment item to re-lock!");
 			return;
 		}
