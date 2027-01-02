@@ -49,6 +49,8 @@ public final class GameClock {
 	/** Latest time-of-day received in WorldTimeS2CPacket (negative means daylight cycle is stopped). */
 	public static volatile long packetTimeOfDay = -1L;
 	public static volatile boolean packetDaylightStopped;
+	/** Server tick of {@link #packetTimeOfDay}, which is up to a second old. */
+	public static volatile long packetTimeTick;
 
 	/** Client-side send timestamps for close & interact packets. */
 	public static volatile long lastClientCloseNs = 0L;
@@ -117,6 +119,7 @@ public final class GameClock {
 		remote = !isLocal;
 		packetDaylightStopped = timeOfDay < 0L;
 		packetTimeOfDay = Math.abs(timeOfDay);
+		packetTimeTick = totalWorldTime + 1L;
 		RemoteClock.anchor(totalWorldTime + 1L, nowNs);
 	}
 
@@ -229,6 +232,11 @@ public final class GameClock {
 			pendingSendNs[idx] = nowNs;
 			pendingCursor++;
 		}
+	}
+
+	/** Time of day when server tick {@code tick} starts. */
+	public static long timeOfDayAt(long tick) {
+		return packetDaylightStopped ? packetTimeOfDay : packetTimeOfDay + (tick - packetTimeTick);
 	}
 
 	public static boolean ready() {

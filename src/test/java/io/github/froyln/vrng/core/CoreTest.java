@@ -440,4 +440,14 @@ public class CoreTest {
 		assertEquals(io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick + 8L, first);
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void timeOfDayFollowsTheTickOfItsPacket() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(5000L, 12000L, true, 1_000_000_000L);
+		assertEquals(12019L, io.github.froyln.vrng.game.GameClock.timeOfDayAt(5020L));
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(5020L, -12000L, true, 2_000_000_000L);
+		assertEquals(12000L, io.github.froyln.vrng.game.GameClock.timeOfDayAt(5050L));
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }

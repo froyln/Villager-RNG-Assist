@@ -795,6 +795,7 @@ public final class AssistController {
 		detail = "Target: " + config.target + " (prefer >= " + config.minWindowTicks + " ticks)";
 		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
 
+		tracker.forEach(s -> applySurroundings(mc, s));
 		final List<Simulator> snapshot = new ArrayList<>();
 		for (Simulator s : tracker.sims()) snapshot.add(s.copy());
 		// Give the player at least 4 seconds (80 ticks) of prep time before the window.
@@ -1281,17 +1282,21 @@ public final class AssistController {
 		}
 		ctx.needsInit = tradeUnlockedReset;
 		ctx.resetTimer = tradeUnlockedReset ? lastKnownResetTimer : 0;
-		long nowServer = GameClock.currentTick();
-		long worldTime = GameClock.packetTimeOfDay >= 0L ? GameClock.packetTimeOfDay : mc.world.getTimeOfDay();
-		ctx.worldTime = worldTime + (originTick - nowServer);
-		ctx.timeStopped = GameClock.packetDaylightStopped;
-		ctx.hasSkyLight = mc.world.dimension.hasSkyLight();
-		ctx.raining = mc.world.isRaining();
-		ctx.biomeCanRain = mc.world.getBiome(new BlockPos(mc.player.x, mc.player.y, mc.player.z)).isRainy();
-		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
-		ctx.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;
-		ctx.otherClose3 = hasOtherVillagerNear(mc, villager, 3.0);
+		ctx.now = originTick;
+		applySurroundings(mc, ctx);
 		return ctx;
+	}
+
+	/** Time, weather and neighbours, which decide what the villager does once the GUI closes. */
+	private void applySurroundings(Minecraft mc, Simulator s) {
+		s.worldTime = GameClock.timeOfDayAt(s.now);
+		s.timeStopped = GameClock.packetDaylightStopped;
+		s.hasSkyLight = mc.world.dimension.hasSkyLight();
+		s.raining = mc.world.isRaining();
+		s.biomeCanRain = mc.world.getBiome(new BlockPos(villager.x, villager.y, villager.z)).isRainy();
+		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
+		s.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;
+		s.otherClose3 = hasOtherVillagerNear(mc, villager, 3.0);
 	}
 
 	private List<Offer> readOffers(Minecraft mc) {
