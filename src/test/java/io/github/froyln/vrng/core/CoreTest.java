@@ -512,4 +512,19 @@ public class CoreTest {
 		while (truth.now < t.now()) truth.tick();
 		assertEquals(truth.seed, t.sims().get(0).seed);
 	}
+
+	@Test
+	public void calibrationConvergesInsteadOfDrifting() {
+		TimingCalibration c = new TimingCalibration();
+		double landed = 0.0;
+		for (int i = 0; i < 40; i++) {
+			// Player is always 30 ms late against the cue, which plays biasMs early.
+			landed = 30.0 - c.biasMs();
+			c.recordResidualMs(landed);
+		}
+		assertEquals(0.0, landed, 1e-6);
+		c.setManualOffsetMs(10.0);
+		for (int i = 0; i < 40; i++) c.recordResidualMs(30.0 - c.biasMs());
+		assertEquals("manual offset must keep its effect", 40.0, c.biasMs(), 1e-6);
+	}
 }

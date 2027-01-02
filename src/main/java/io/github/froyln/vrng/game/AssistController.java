@@ -1032,23 +1032,16 @@ public final class AssistController {
 
 	private void onPlayerClosedGui(Minecraft mc) {
 		long sendNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
+		if (sendNs - targetCenterNs < -200_000_000L) Metronome.stop();
 		// Prefer frame-accurate physical Esc keydown timestamp (avoids 50 ms client-tick quantization).
 		boolean haveKeyPress = escPressNs > 0L && Math.abs(sendNs - escPressNs) < 200_000_000L;
-		if (haveKeyPress) {
-			lastErrorMs = (escPressNs - targetCenterNs) / 1_000_000.0;
-			if (escPressNs - targetCenterNs < -200_000_000L) Metronome.stop();
-			if (Math.abs(lastErrorMs) <= 350.0) calibration.recordResidualMs(lastErrorMs);
+		// Distance from the aimed moment. The cue plays biasMs earlier, so that is not the reference.
+		if (!haveKeyPress && aimSendNs != 0L) {
+			lastErrorMs = (sendNs - aimSendNs) / 1_000_000.0;
 		} else {
-			lastErrorMs = (sendNs - targetCenterNs) / 1_000_000.0;
-			if (sendNs - targetCenterNs < -200_000_000L) Metronome.stop();
-			if (aimSendNs != 0L) {
-				double residual = (sendNs - aimSendNs) / 1_000_000.0;
-				if (Math.abs(residual) <= 350.0) calibration.recordResidualMs(residual);
-				lastErrorMs = residual;
-			} else if (Math.abs(lastErrorMs) <= 350.0) {
-				calibration.recordResidualMs(lastErrorMs);
-			}
+			lastErrorMs = ((haveKeyPress ? escPressNs : sendNs) - targetCenterNs) / 1_000_000.0 - calibration.biasMs();
 		}
+		if (Math.abs(lastErrorMs) <= 350.0) calibration.recordResidualMs(lastErrorMs);
 		config.calibrationSamples = calibration.serialize();
 		config.save();
 
