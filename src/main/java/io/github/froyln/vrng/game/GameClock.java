@@ -76,6 +76,9 @@ public final class GameClock {
 	private static int rttCount;
 	private static int rttCursor;
 
+	/** Tab-list ping, used until a click has been measured. */
+	public static volatile long tabPingMs;
+
 	private static final List<SoundRecord> sounds = new ArrayList<>();
 	private static long soundBaseIndex = 0L;
 
@@ -88,6 +91,7 @@ public final class GameClock {
 			soundBaseIndex = 0L;
 		}
 		remote = false;
+		tabPingMs = 0L;
 		packetTimeOfDay = -1L;
 		packetDaylightStopped = false;
 		RemoteClock.clear();
@@ -148,7 +152,7 @@ public final class GameClock {
 			}
 			if (sent <= 0L) return;
 			long deltaMs = (nowNs - sent) / 1_000_000L;
-			if (deltaMs < 1L || deltaMs > 400L) return;
+			if (deltaMs < 1L || deltaMs > 2000L) return;
 			rttSamplesMs[rttCursor] = deltaMs;
 			rttCursor = (rttCursor + 1) % rttSamplesMs.length;
 			if (rttCount < rttSamplesMs.length) rttCount++;
@@ -166,23 +170,37 @@ public final class GameClock {
 			for (int i = 0; i < rttCount; i++) {
 				if (rttSamplesMs[i] < min) min = rttSamplesMs[i];
 			}
-			return Math.min(250L, min);
+			return min;
 		}
+	}
+
+	/** Best known round trip in ms: measured, else the tab-list ping, 0 on local connections. */
+	public static long rttMs() {
+		if (!remote) return 0L;
+		long measured = measuredRttMs();
+		return measured >= 0L ? measured : tabPingMs;
+	}
+
+	/**
+	 * Server tick that processes a packet sent at {@code nowNs}. The tick clock runs on packet
+	 * arrival time, so it is one trip behind and the packet needs another: a full round trip.
+	 */
+	private static long processedTick(long nowNs) {
+		long cur = serverTickAt(nowNs + rttMs() * 1_000_000L);
+		return cur > 0 ? cur + 1L : -1L;
 	}
 
 	/** Called when the client sends CloseInventoryMenuC2SPacket. */
 	public static void onClientSendClose(long nowNs) {
 		lastClientCloseNs = nowNs;
-		long cur = serverTickAt(nowNs);
-		lastClientCloseEstTick = cur > 0 ? cur + 1L : -1L;
+		lastClientCloseEstTick = processedTick(nowNs);
 		lastClientCloseSeq++;
 	}
 
 	/** Called when the client sends PlayerInteractEntityC2SPacket. */
 	public static void onClientSendInteract(long nowNs) {
 		lastClientInteractNs = nowNs;
-		long cur = serverTickAt(nowNs);
-		lastClientInteractEstTick = cur > 0 ? cur + 1L : -1L;
+		lastClientInteractEstTick = processedTick(nowNs);
 		lastClientInteractSeq++;
 	}
 

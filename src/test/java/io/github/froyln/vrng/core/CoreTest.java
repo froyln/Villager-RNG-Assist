@@ -317,4 +317,21 @@ public class CoreTest {
 		assertTrue(t.sims().get(0).needsInit);
 		assertEquals(1, t.sims().get(0).toolUses);
 	}
+
+	@Test
+	public void closeTickIncludesTheRoundTrip() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long s = 1_000_000_000L;
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1000L, 0L, false, s);
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1020L, 20L, false, 2 * s);
+		long send = 2 * s + 60_000_000L;
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
+		long noPing = io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick;
+		// 300 ms of ping is 6 ticks; it must be neither ignored nor capped.
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 2 * s + 300_000_000L);
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
+		assertEquals(noPing + 6L, io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }

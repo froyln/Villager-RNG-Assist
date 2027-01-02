@@ -164,7 +164,7 @@ public final class AssistController {
 	public String clockBadge(Minecraft mc) {
 		if (!GameClock.clockFresh()) return "LAG!";
 		if (!GameClock.remote) return "0ms";
-		long rtt = remotePingMs(mc);
+		long rtt = GameClock.rttMs();
 		return rtt > 0 ? (rtt + "ms") : "MP";
 	}
 
@@ -276,6 +276,7 @@ public final class AssistController {
 			stop(mc);
 			return;
 		}
+		if (GameClock.remote) updateTabPing(mc);
 		// Keep villager site updated slightly in case it nudges
 		site[0] = villager.x;
 		site[1] = villager.y;
@@ -802,7 +803,7 @@ public final class AssistController {
 		if (window == null || cueLocked) return;
 		// To be processed on tick T, the close packet must be sent during tick T-1.
 		// Window [first..last] corresponds to send interval [start(first-1), start(last)].
-		long rttNs = GameClock.remote ? remotePingMs(mc) * 1_000_000L : 0L;
+		long rttNs = GameClock.rttMs() * 1_000_000L;
 		long startNs = GameClock.startTimeNs(window.first - 1L) - rttNs;
 		long endNs = GameClock.startTimeNs(window.last) - rttNs;
 		long center = startNs + (endNs - startNs) / 2L;
@@ -813,17 +814,13 @@ public final class AssistController {
 		targetCenterNs = press - Math.round(calibration.biasMs() * 1_000_000.0);
 	}
 
-	private static long remotePingMs(Minecraft mc) {
-		long measured = GameClock.measuredRttMs();
-		if (measured >= 0L) return measured;
+	/** Refreshes the tab-list ping that stands in until a click round trip was measured. */
+	private static void updateTabPing(Minecraft mc) {
 		try {
-			if (mc.getNetworkHandler() != null && mc.player != null) {
-				net.minecraft.client.network.PlayerInfo info = mc.getNetworkHandler().getOnlinePlayer(mc.player.getUuid());
-				if (info != null && info.getPing() > 0) return Math.min(250L, info.getPing());
-			}
+			net.minecraft.client.network.PlayerInfo info = mc.getNetworkHandler().getOnlinePlayer(mc.player.getUuid());
+			if (info != null) GameClock.tabPingMs = Math.max(0, info.getPing());
 		} catch (Throwable ignored) {
 		}
-		return 0L;
 	}
 
 	/** Swaps between the soonest and the widest window, before the countdown audio starts. */
@@ -1133,7 +1130,7 @@ public final class AssistController {
 			boolean recentResultClick = allowTrade && s.isYes()
 					&& GameClock.lastResultClickNs > 0L
 					&& (s.arrivalNs - GameClock.lastResultClickNs) >= 0L
-					&& (s.arrivalNs - GameClock.lastResultClickNs) < 600_000_000L;
+					&& (s.arrivalNs - GameClock.lastResultClickNs) < 600_000_000L + GameClock.rttMs() * 1_000_000L;
 			if (recentResultClick) {
 				target.addEvent(Tracker.TRADE, cands, s.pitch);
 				tradeHeard = true;
