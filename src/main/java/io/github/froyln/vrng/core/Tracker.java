@@ -258,6 +258,20 @@ public final class Tracker {
 		return out;
 	}
 
+	/** Adds hypotheses whose paused reset timer is up to {@code by} ticks off; no sound reveals it. */
+	public void spreadResetTimers(int by) {
+		List<Hyp> out = new ArrayList<>();
+		for (Hyp h : hyps) {
+			for (int d = -by; d <= by; d++) {
+				if (h.sim.resetTimer + d <= 0) continue;
+				Hyp c = h.copy();
+				c.sim.resetTimer += d;
+				out.add(c);
+			}
+		}
+		hyps = compact(out);
+	}
+
 	/** Removes all hypotheses (state lost). */
 	public void clear() {
 		hyps.clear();

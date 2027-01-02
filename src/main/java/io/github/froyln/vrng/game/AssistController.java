@@ -79,6 +79,11 @@ public final class AssistController {
 	private boolean guiWasOpen;
 	private boolean tradeUnlockedReset;
 	private int lastKnownResetTimer;
+	/** How many ticks lastKnownResetTimer may be off. */
+	private int resetTimerError;
+	/** The same for the timers of a freshly cracked tracker; applied once it is locked. */
+	private int unspreadTimerError;
+	private long closedAtTick;
 	/** Close count when the reset was last known to be paused; any later close ends that. */
 	private long pausedCloseSeq = -1L;
 	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
@@ -218,9 +223,9 @@ public final class AssistController {
 		// Restarting, say with other targets, must not forget a level that is already unlocked.
 		boolean stillPaused = tradeUnlockedReset && v == this.villager && mc.screen instanceof VillagerScreen
 				&& GameClock.lastClientCloseSeq == pausedCloseSeq;
-		int timer = lastKnownResetTimer;
+		int timer = lastKnownResetTimer, timerError = resetTimerError;
 		resetState();
-		if (stillPaused) setPausedReset(timer);
+		if (stillPaused) setPausedReset(timer, timerError);
 		this.villager = v;
 		this.site = new double[]{v.x, v.y, v.z};
 		this.profession = v.getProfession();
@@ -280,6 +285,7 @@ public final class AssistController {
 		nextOptimalClickTick = 0L;
 		lastOptimalHypCount = 0;
 		guiWasOpen = false;
+		closedAtTick = 0L;
 		tradeUnlockedReset = false;
 		lastKnownResetTimer = 0;
 		tradePending = false;
@@ -406,6 +412,7 @@ public final class AssistController {
 		if (!villagerOpen(mc)) {
 			if (guiWasOpen) {
 				guiWasOpen = false;
+				closedAtTick = noticedCloseTick();
 				if (tracker == null) {
 					// A seed from before the close is useless: the villager behaves differently since.
 					cancelJobs();
@@ -426,10 +433,14 @@ public final class AssistController {
 		if (restartIfLevelledUp(mc)) return;
 		if (!guiWasOpen) {
 			guiWasOpen = true;
+			long t = GameClock.lastClientInteractEstTick > 0 ? GameClock.lastClientInteractEstTick : GameClock.currentTick();
 			if (tracker != null) {
-				long t = GameClock.lastClientInteractEstTick > 0 ? GameClock.lastClientInteractEstTick : GameClock.currentTick();
 				tracker.addEvent(Tracker.OPEN, new long[]{t - 1L, t, t + 1L}, Float.NaN);
+			} else if (tradeUnlockedReset && closedAtTick > 0L && t > closedAtTick) {
+				// The reset kept running while the GUI was closed.
+				setPausedReset((int) Math.max(1L, lastKnownResetTimer - (t - closedAtTick)), resetTimerError + 1);
 			}
+			closedAtTick = 0L;
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker == null && crackJob == null && catchupJob == null && hasEffectParticles(villager)) {
@@ -507,6 +518,8 @@ public final class AssistController {
 					}
 				}
 				if (alreadyUnlocked) {
+					if (unspreadTimerError > 0) tracker.spreadResetTimers(unspreadTimerError);
+					unspreadTimerError = 0;
 					PracticeMode.playBeep(mc, 1.5f);
 					startPlanning(mc);
 				} else {
@@ -554,7 +567,7 @@ public final class AssistController {
 			if (offerUses[i] == 0 && uses > 0) unlocked = true;
 			offerUses[i] = Math.max(offerUses[i], uses);
 		}
-		if (unlocked) setPausedReset(40);
+		if (unlocked) setPausedReset(40, 0);
 		return unlocked;
 	}
 
@@ -571,6 +584,7 @@ public final class AssistController {
 		// The simulators know which of the sounds were trades and which only slot updates.
 		int uses = tracker.sims().get(0).toolUses;
 		boolean traded = uses > offerUses[pendingOffer];
+		if (traded && tracker.sims().get(0).resetTimer == 40) unspreadTimerError = 0; // just restarted
 		offerUses[pendingOffer] = uses;
 		return traded;
 	}
@@ -631,6 +645,7 @@ public final class AssistController {
 		final long origin = ticks[ticks.length - 1];
 		final Simulator ctx = buildContext(mc, origin);
 		crackedOriginTick = origin;
+		unspreadTimerError = tradeUnlockedReset ? resetTimerError : 0;
 		crackJob = worker.submit(() -> {
 			Set<Long> seeds = Crack.seeds(ticks, pitches);
 			if (seeds == null || seeds.isEmpty()) return null;
@@ -802,7 +817,8 @@ public final class AssistController {
 	}
 
 	/** The next level is unlocked and waits, with {@code timer} ticks left, for the GUI to close. */
-	private void setPausedReset(int timer) {
+	private void setPausedReset(int timer, int error) {
+		resetTimerError = error;
 		tradeUnlockedReset = true;
 		lastKnownResetTimer = timer;
 		pausedCloseSeq = GameClock.lastClientCloseSeq;
@@ -840,7 +856,12 @@ public final class AssistController {
 
 	private void startPlanning(Minecraft mc) {
 		phase = Phase.PLANNING;
-		setPausedReset(tracker.sims().get(0).resetTimer);
+		int lo = Integer.MAX_VALUE, hi = 0;
+		for (Simulator s : tracker.sims()) {
+			lo = Math.min(lo, s.resetTimer);
+			hi = Math.max(hi, s.resetTimer);
+		}
+		setPausedReset((lo + hi) / 2, (hi - lo + 1) / 2);
 		tradePending = false;
 		replan = false;
 		window = null;
@@ -1182,7 +1203,7 @@ public final class AssistController {
 		}
 		if (reopenTick >= 0L && (tracker == null || tracker.size() == 0)) {
 			// The villager did something unpredictable while closed, but the reset is paused all the same.
-			setPausedReset((int) Math.max(1L, generateTargetTick - reopenTick));
+			setPausedReset((int) Math.max(1L, generateTargetTick - reopenTick), 1);
 			relock(mc, "Reset paused, but the villager moved — click payment item to re-lock!");
 			return;
 		}

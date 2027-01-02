@@ -554,4 +554,16 @@ public class CoreTest {
 		s.tick();
 		return s.calls;
 	}
+
+	@Test
+	public void uncertainResetTimersAreAllKept() {
+		Simulator s = new Simulator(1L, -80, 0, true, 40, 70);
+		s.needsInit = true;
+		s.resetTimer = 2;
+		Tracker t = new Tracker(java.util.Collections.singletonList(s), 0L, 1, 0);
+		t.spreadResetTimers(2);
+		int[] timers = t.sims().stream().mapToInt(x -> x.resetTimer).sorted().toArray();
+		org.junit.Assert.assertArrayEquals(new int[]{1, 2, 3, 4}, timers);
+		assertTrue(t.unique());
+	}
 }
