@@ -95,10 +95,13 @@ public final class Targets {
 			if (p[0].equals("tool") && p.length >= 3) {
 				int item = Integer.parseInt(p[1]);
 				int toolMaxPrice = Integer.parseInt(p[2]);
+				if (p.length % 2 == 0) throw new IllegalArgumentException("enchantment without level in '" + name + "'");
+				int[] wanted = new int[p.length - 3];
+				for (int k = 0; k < wanted.length; k++) wanted[k] = Integer.parseInt(p[k + 3]);
 				return o -> {
 					if (o.idSell != item || o.n1 > toolMaxPrice) return false;
-					for (int k = 3; k + 1 < p.length; k += 2) {
-						if (!o.hasAtLeast(Integer.parseInt(p[k]), Integer.parseInt(p[k + 1]))) return false;
+					for (int k = 0; k < wanted.length; k += 2) {
+						if (!o.hasAtLeast(wanted[k], wanted[k + 1])) return false;
 					}
 					return true;
 				};

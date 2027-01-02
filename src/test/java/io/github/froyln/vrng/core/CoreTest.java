@@ -606,4 +606,17 @@ public class CoreTest {
 		assertEquals(20.0, RemoteClock.tps(), 1e-9);
 		RemoteClock.clear();
 	}
+
+	@Test
+	public void brokenToolTargetsAreRejectedWhenParsed() {
+		Targets.parse("tool:278:15:32:3:34:3");
+		for (String bad : new String[]{"tool:278:15:abc:3", "tool:278:15:32"}) {
+			try {
+				Targets.parse(bad);
+				org.junit.Assert.fail(bad);
+			} catch (IllegalArgumentException expected) {
+				// good
+			}
+		}
+	}
 }
