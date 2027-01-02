@@ -527,4 +527,14 @@ public class CoreTest {
 		for (int i = 0; i < 40; i++) c.recordResidualMs(30.0 - c.biasMs());
 		assertEquals("manual offset must keep its effect", 40.0, c.biasMs(), 1e-6);
 	}
+
+	@Test
+	public void loneVillagerNeverStartsWatchingAMob() {
+		Simulator s = new Simulator(99L, -80, 0, false, 0, 60);
+		s.mobNear = false;
+		for (int i = 0; i < 20000; i++) {
+			s.tick();
+			assertTrue(!s.watchingEntity);
+		}
+	}
 }

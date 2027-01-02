@@ -59,6 +59,8 @@ public final class Simulator implements TradeGen.Rng {
 	public boolean playerClose3;
 	/** Another villager within 3 blocks (VillagerInteract). */
 	public boolean otherClose3;
+	/** Another mob in range of WatchClosest (8 blocks, 3 vertically). */
+	public boolean mobNear = true;
 	public TradeGen.Result generated;
 	/** Absolute tick (see {@link #tick}) of the villager update that generated the offers. */
 	public long generatedTick = -1L;
@@ -95,14 +97,20 @@ public final class Simulator implements TradeGen.Rng {
 		s.generated = generated;
 		s.generatedTick = generatedTick;
 		s.now = now;
-		s.worldTime = worldTime;
-		s.timeStopped = timeStopped;
-		s.hasSkyLight = hasSkyLight;
-		s.raining = raining;
-		s.biomeCanRain = biomeCanRain;
-		s.playerClose3 = playerClose3;
-		s.otherClose3 = otherClose3;
+		s.takeSurroundings(this);
 		return s;
+	}
+
+	/** Copies what the villager perceives, as opposed to its own state. */
+	public void takeSurroundings(Simulator o) {
+		worldTime = o.worldTime;
+		timeStopped = o.timeStopped;
+		hasSkyLight = o.hasSkyLight;
+		raining = o.raining;
+		biomeCanRain = o.biomeCanRain;
+		playerClose3 = o.playerClose3;
+		otherClose3 = o.otherClose3;
+		mobNear = o.mobNear;
 	}
 
 	/** Key of the RNG-relevant state; equal keys behave identically from now on. */
@@ -276,7 +284,7 @@ public final class Simulator implements TradeGen.Rng {
 				if (!canUse(13) || lookEntity <= 0) watchingEntity = false;
 			} else if (canUse(13)) {
 				float f = nextFloat();
-				if (f < 0.02F) {
+				if (f < 0.02F && mobNear) {
 					watchingEntity = true;
 					lookEntity = 40 + nextInt(40);
 				}

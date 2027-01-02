@@ -12,6 +12,7 @@ import net.minecraft.client.gui.screen.inventory.menu.VillagerScreen;
 import net.minecraft.client.sound.instance.SimpleSoundInstance;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.living.LivingEntity;
+import net.minecraft.entity.living.mob.MobEntity;
 import net.minecraft.entity.living.mob.passive.VillagerEntity;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.LiteralText;
@@ -467,7 +468,7 @@ public final class AssistController {
 				}
 			}
 			feedTrackerSounds(mc, fresh);
-			advanceTracker();
+			advanceTracker(mc);
 
 			if (tracker.size() == 0) {
 				relock(mc, "Lost RNG sync while narrowing — restarting sound collection.");
@@ -534,9 +535,12 @@ public final class AssistController {
 	}
 
 	/** Simulates up to the newest safe tick. True when that completed a trade. */
-	private boolean advanceTracker() {
+	private boolean advanceTracker(Minecraft mc) {
 		long safeTick = safeTick();
-		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		if (safeTick > tracker.now()) {
+			applySurroundings(mc);
+			tracker.advanceTo(safeTick);
+		}
 		if (!tradePending || tracker.size() == 0 || tracker.pendingEvents()) return false;
 		tradePending = false;
 		if (pendingOffer < 0) return false;
@@ -731,7 +735,7 @@ public final class AssistController {
 			}
 		}
 		feedTrackerSounds(mc, drainNearSounds());
-		boolean traded = advanceTracker();
+		boolean traded = advanceTracker(mc);
 
 		if (tracker.size() == 0) {
 			relock(mc, "Lost RNG sync during trade — click payment item to re-sync!");
@@ -824,7 +828,7 @@ public final class AssistController {
 		detail = "Target: " + config.target + " (prefer >= " + config.minWindowTicks + " ticks)";
 		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
 
-		tracker.forEach(s -> applySurroundings(mc, s));
+		applySurroundings(mc);
 		final List<Simulator> snapshot = new ArrayList<>();
 		for (Simulator s : tracker.sims()) snapshot.add(s.copy());
 		// Give the player at least 4 seconds (80 ticks) of prep time before the window.
@@ -848,7 +852,7 @@ public final class AssistController {
 			return;
 		}
 		if (feedTrackerSounds(mc, drainNearSounds())) replan = true;
-		advanceTracker();
+		advanceTracker(mc);
 
 		if (tracker.size() == 0) {
 			relock(mc, "RNG desynced during planning (external interference) — click payment item to re-sync!");
@@ -952,7 +956,7 @@ public final class AssistController {
 	private void tickCountdown(Minecraft mc) {
 		// Keep tracker synced with any ambient sounds while waiting
 		boolean moved = feedTrackerSounds(mc, drainNearSounds());
-		advanceTracker();
+		advanceTracker(mc);
 
 		if (tracker.size() == 0) {
 			relock(mc, "RNG desynced during wait (zombie/ambient mismatch) — click payment item to re-sync!");
@@ -1125,7 +1129,7 @@ public final class AssistController {
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
 			feedTrackerSounds(mc, fresh);
-			advanceTracker();
+			advanceTracker(mc);
 		}
 
 		long nowTick = GameClock.currentTick();
@@ -1302,13 +1306,19 @@ public final class AssistController {
 		ctx.needsInit = tradeUnlockedReset;
 		ctx.resetTimer = tradeUnlockedReset ? lastKnownResetTimer : 0;
 		ctx.now = originTick;
-		applySurroundings(mc, ctx);
+		ctx.takeSurroundings(surroundings(mc, originTick));
 		return ctx;
 	}
 
-	/** Time, weather and neighbours, which decide what the villager does once the GUI closes. */
-	private void applySurroundings(Minecraft mc, Simulator s) {
-		s.worldTime = GameClock.timeOfDayAt(s.now);
+	private void applySurroundings(Minecraft mc) {
+		Simulator now = surroundings(mc, tracker.now());
+		tracker.forEach(s -> s.takeSurroundings(now));
+	}
+
+	/** Time, weather and neighbours, which decide what the villager does. */
+	private Simulator surroundings(Minecraft mc, long tick) {
+		Simulator s = new Simulator(0L, 0, 0, false, 0, 0);
+		s.worldTime = GameClock.timeOfDayAt(tick);
 		s.timeStopped = GameClock.packetDaylightStopped;
 		s.hasSkyLight = mc.world.dimension.hasSkyLight();
 		s.raining = mc.world.isRaining();
@@ -1316,6 +1326,8 @@ public final class AssistController {
 		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
 		s.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;
 		s.otherClose3 = hasOtherVillagerNear(mc, villager, 3.0);
+		s.mobNear = !mc.world.getEntitiesOfType(MobEntity.class, villager.getShape().grown(8.0, 3.0, 8.0), e -> e != villager).isEmpty();
+		return s;
 	}
 
 	private List<Offer> readOffers(Minecraft mc) {
