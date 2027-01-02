@@ -33,6 +33,15 @@ public final class RemoteClock {
 	private static long pendingTick = Long.MIN_VALUE;
 	/** Arrival minus tick time of the previous time packet, or MAX_VALUE. */
 	private static long lastRawOffset = Long.MAX_VALUE;
+	/** How much later than due the previous packet was than the one before it. */
+	private static long lastRise;
+	/** Ticks slower than this per second are lag rather than jitter when they repeat. */
+	private static final long LAG_NS = 15_000_000L;
+	/** A jump this large is a pause or a skipped stretch, not a late packet. */
+	private static final long JUMP_NS = 1_000_000_000L;
+	/** Offsets of the last ten seconds, for the tick rate. */
+	private static final java.util.ArrayDeque<Long> offsets = new java.util.ArrayDeque<>();
+	private static volatile double tps = 20.0;
 
 	private RemoteClock() {
 	}
@@ -42,6 +51,14 @@ public final class RemoteClock {
 		confirmed = false;
 		pendingTick = Long.MIN_VALUE;
 		lastRawOffset = Long.MAX_VALUE;
+		lastRise = 0L;
+		offsets.clear();
+		tps = 20.0;
+	}
+
+	/** Server ticks per second over the last ten seconds. */
+	public static double tps() {
+		return tps;
 	}
 
 	public static boolean ready() {
@@ -60,10 +77,20 @@ public final class RemoteClock {
 		if (diff == 0L) return;
 		if (diff > 0L && diff % 20L == 0L) {
 			// Packets can only be late, never early, and a lagging server catches up: a single late
-			// packet must not move the clock, two in a row mean the ticks really shifted.
+			// packet must not move the clock, two in a row mean the ticks really shifted. When the
+			// delay keeps growing the server runs slow, and only the newest packet is right.
 			long raw = arrival - tick * TICK_NS;
-			long start = Math.min(raw, lastRawOffset) + tick * TICK_NS;
+			long rise = lastRawOffset == Long.MAX_VALUE ? 0L : raw - lastRawOffset;
+			boolean shifted = rise > JUMP_NS || (rise > LAG_NS && lastRise > LAG_NS);
+			long start = (shifted ? raw : Math.min(raw, lastRawOffset)) + tick * TICK_NS;
 			lastRawOffset = raw;
+			lastRise = rise;
+			if (Math.abs(rise) > JUMP_NS) offsets.clear();
+			offsets.add(raw);
+			if (offsets.size() > 11) offsets.remove();
+			double late = offsets.size() < 6 ? 0.0
+					: (raw - offsets.peek()) / 1e9 / (offsets.size() - 1); // seconds per 20 ticks
+			tps = Math.min(20.0, 20.0 / Math.max(0.1, 1.0 + late));
 			anchor = new Anchor(tick, arrival, start);
 			confirmed = true;
 			pendingTick = Long.MIN_VALUE;

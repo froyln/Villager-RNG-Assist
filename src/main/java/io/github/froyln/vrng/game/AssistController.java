@@ -3,6 +3,7 @@ package io.github.froyln.vrng.game;
 import io.github.froyln.vrng.core.Crack;
 import io.github.froyln.vrng.core.Offer;
 import io.github.froyln.vrng.core.Planner;
+import io.github.froyln.vrng.core.RemoteClock;
 import io.github.froyln.vrng.core.Simulator;
 import io.github.froyln.vrng.core.Targets;
 import io.github.froyln.vrng.core.TimingCalibration;
@@ -183,13 +184,19 @@ public final class AssistController {
 	/** Compact connection / clock health badge for the HUD corner. */
 	public String clockBadge(Minecraft mc) {
 		if (!GameClock.clockFresh()) return "LAG!";
+		if (slowServer()) return String.format("%.1f TPS!", RemoteClock.tps());
 		if (!GameClock.remote) return "0ms";
 		long rtt = GameClock.rttMs();
 		return rtt > 0 ? (rtt + "ms") : "MP";
 	}
 
 	public boolean isClockStale() {
-		return !GameClock.clockFresh();
+		return !GameClock.clockFresh() || slowServer();
+	}
+
+	/** Predicted ticks drift too much to hit a window. */
+	private static boolean slowServer() {
+		return RemoteClock.tps() < 19.5;
 	}
 
 	public double secondsToTarget() {
@@ -955,6 +962,9 @@ public final class AssistController {
 		closeSeqAtCountdown = GameClock.lastClientCloseSeq;
 		updateTargetCenterNs(mc);
 		chat(mc, "Plan found! " + window + " — press ESC on GO!");
+		if (slowServer()) {
+			chat(mc, String.format("Warning: the server runs at %.1f TPS, so the countdown is unreliable.", RemoteClock.tps()));
+		}
 	}
 
 	/** Called every rendered frame to capture physical Esc keydown at sub-16 ms precision. */

@@ -581,4 +581,29 @@ public class CoreTest {
 		}
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void clockFollowsASlowServer() {
+		RemoteClock.clear();
+		long arrival = 0L;
+		for (int i = 0; i < 15; i++) {
+			arrival = i * 20L * 1_000_000_000L / 19L; // steady 19 TPS
+			RemoteClock.anchor(1000L + 20L * i, arrival);
+		}
+		assertEquals(1280L, RemoteClock.soundTick(arrival));
+		assertEquals(0L, (arrival - RemoteClock.startOf(1280L)) / 10_000_000L);
+		assertEquals(19.0, RemoteClock.tps(), 0.05);
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void pauseMovesTheClockAtOnce() {
+		RemoteClock.clear();
+		long s = 1_000_000_000L;
+		for (int i = 0; i < 3; i++) RemoteClock.anchor(1000L + 20L * i, i * s);
+		RemoteClock.anchor(1060L, 33 * s); // 30 s pause
+		assertEquals(1060L, RemoteClock.soundTick(33 * s));
+		assertEquals(20.0, RemoteClock.tps(), 1e-9);
+		RemoteClock.clear();
+	}
 }
