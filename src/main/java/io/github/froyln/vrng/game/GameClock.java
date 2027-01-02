@@ -35,12 +35,13 @@ public final class GameClock {
 			this.trade = trade;
 		}
 
+		/** Idle sound the villager makes by itself; its name depends on whether it has a customer. */
 		public boolean isAmbient() {
-			return name.endsWith(".ambient");
+			return name.endsWith(".ambient") || name.endsWith(".trading");
 		}
 
 		public boolean isTradeOrClick() {
-			return name.endsWith(".yes") || name.endsWith(".no") || name.endsWith(".trading");
+			return name.endsWith(".yes") || name.endsWith(".no");
 		}
 	}
 

@@ -480,4 +480,19 @@ public class CoreTest {
 		float ambient = truth.tick();
 		if (!Float.isNaN(ambient)) t.addAmbient(at, ambient);
 	}
+
+	@Test
+	public void idleSoundWhileTradingIsNotAClick() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		for (String n : new String[]{"trading", "ambient", "yes", "no"}) {
+			io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager." + n, 1f, 0, 0, 0, true, 1L);
+		}
+		java.util.List<io.github.froyln.vrng.game.GameClock.SoundRecord> s =
+				io.github.froyln.vrng.game.GameClock.soundsSince(0L, new long[1]);
+		for (int i = 0; i < 4; i++) {
+			assertEquals(i < 2, s.get(i).isAmbient());
+			assertEquals(i >= 2, s.get(i).isTradeOrClick());
+		}
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }
