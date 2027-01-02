@@ -495,4 +495,21 @@ public class CoreTest {
 		}
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void lateResultClickMakesASlotSoundBeforeTheTrade() {
+		Simulator truth = new Simulator(31337L, -80, 0, true, 40, 70);
+		truth.now = 100L;
+		Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+		for (int i = 0; i < 40; i++) truth.tick();
+		long at = truth.now;
+		// Vanilla order, checked against the real TradeResultSlot: slot update, then trade.
+		t.addEvent(Tracker.TRADE, new long[]{at - 1L, at, at + 1L}, truth.click());
+		t.addEvent(Tracker.TRADE, new long[]{at - 1L, at, at + 1L}, truth.trade());
+		t.advanceTo(at + 2L);
+		assertEquals(1, t.size());
+		assertEquals(1, t.sims().get(0).toolUses);
+		while (truth.now < t.now()) truth.tick();
+		assertEquals(truth.seed, t.sims().get(0).seed);
+	}
 }

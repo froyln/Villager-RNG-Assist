@@ -81,6 +81,8 @@ public final class AssistController {
 	private long pausedCloseSeq = -1L;
 	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
 	private boolean tradePending;
+	/** Offer that the pending trade uses. */
+	private int pendingOffer = -1;
 	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
 	private boolean replan;
 	/** Tick at which the GUI was reopened during the reset countdown, or -1. */
@@ -465,8 +467,7 @@ public final class AssistController {
 				}
 			}
 			feedTrackerSounds(mc, fresh);
-			long safeTick = safeTick();
-			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+			advanceTracker();
 
 			if (tracker.size() == 0) {
 				relock(mc, "Lost RNG sync while narrowing — restarting sound collection.");
@@ -505,13 +506,45 @@ public final class AssistController {
 
 	/** A trade before the seed is known cannot be simulated, but a first use always unlocks. */
 	private void noteEarlyTrade(Minecraft mc) {
-		int page = openPage(mc);
-		if (page < 0) return;
-		if (cracking || catchupJob != null) tradePending = true; // replayed from the buffer
-		if (++offerUses[page] == 1) {
-			setPausedReset(40);
+		if (cracking || catchupJob != null) { // replayed from the buffer
+			tradePending = true;
+			pendingOffer = openPage(mc);
+		}
+		if (adoptClientUses(mc)) {
 			chat(mc, "Next level unlocked already — keep the GUI open and keep clicking to lock the RNG.");
 		}
+	}
+
+	/**
+	 * Takes the use counts from the client's own copy of the offers, for trades the tracker could
+	 * not follow. True when an offer was used for the first time, which always unlocks.
+	 */
+	private boolean adoptClientUses(Minecraft mc) {
+		if (!villagerOpen(mc)) return false;
+		TradeOffers list = ((VillagerScreen) mc.screen).getTrader().getOffers(mc.player);
+		if (list == null) return false;
+		boolean unlocked = false;
+		for (int i = 0; i < offerUses.length && i < list.size(); i++) {
+			int uses = list.get(i).getUses();
+			if (offerUses[i] == 0 && uses > 0) unlocked = true;
+			offerUses[i] = Math.max(offerUses[i], uses);
+		}
+		if (unlocked) setPausedReset(40);
+		return unlocked;
+	}
+
+	/** Simulates up to the newest safe tick. True when that completed a trade. */
+	private boolean advanceTracker() {
+		long safeTick = safeTick();
+		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		if (!tradePending || tracker.size() == 0 || tracker.pendingEvents()) return false;
+		tradePending = false;
+		if (pendingOffer < 0) return false;
+		// The simulators know which of the sounds were trades and which only slot updates.
+		int uses = tracker.sims().get(0).toolUses;
+		boolean traded = uses > offerUses[pendingOffer];
+		offerUses[pendingOffer] = uses;
+		return traded;
 	}
 
 	public double clickCooldownFraction() {
@@ -698,18 +731,13 @@ public final class AssistController {
 			}
 		}
 		feedTrackerSounds(mc, drainNearSounds());
-		long safeTick = safeTick();
-		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		boolean traded = advanceTracker();
 
 		if (tracker.size() == 0) {
-			if (tradePending && page >= 0 && offerUses[page] == 1) {
-				setPausedReset(40); // a first use always unlocks
-			}
 			relock(mc, "Lost RNG sync during trade — click payment item to re-sync!");
 			return;
 		}
-		if (tradePending && !tracker.pendingEvents()) {
-			tradePending = false;
+		if (traded) {
 			boolean unlocked = false;
 			for (Simulator s : tracker.sims()) {
 				if (s.needsInit && s.resetTimer > 0) {
@@ -768,6 +796,7 @@ public final class AssistController {
 
 	/** Starts over from sound collection, keeping what is known about the villager and its reset. */
 	private void relock(Minecraft mc, String why) {
+		if (tradePending) adoptClientUses(mc);
 		cancelJobs();
 		cracking = false;
 		tracker = null;
@@ -819,8 +848,7 @@ public final class AssistController {
 			return;
 		}
 		if (feedTrackerSounds(mc, drainNearSounds())) replan = true;
-		long safeTick = safeTick();
-		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		advanceTracker();
 
 		if (tracker.size() == 0) {
 			relock(mc, "RNG desynced during planning (external interference) — click payment item to re-sync!");
@@ -924,8 +952,7 @@ public final class AssistController {
 	private void tickCountdown(Minecraft mc) {
 		// Keep tracker synced with any ambient sounds while waiting
 		boolean moved = feedTrackerSounds(mc, drainNearSounds());
-		long safeTick = safeTick();
-		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+		advanceTracker();
 
 		if (tracker.size() == 0) {
 			relock(mc, "RNG desynced during wait (zombie/ambient mismatch) — click payment item to re-sync!");
@@ -1105,8 +1132,7 @@ public final class AssistController {
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
 			feedTrackerSounds(mc, fresh);
-			long safeTick = safeTick();
-			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
+			advanceTracker();
 		}
 
 		long nowTick = GameClock.currentTick();
@@ -1235,7 +1261,7 @@ public final class AssistController {
 			moved = true;
 			if (s.trade) {
 				tradePending = true;
-				if (page >= 0) offerUses[page]++;
+				pendingOffer = page;
 			}
 		}
 		return moved;

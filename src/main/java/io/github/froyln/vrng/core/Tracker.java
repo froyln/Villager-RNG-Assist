@@ -206,7 +206,9 @@ public final class Tracker {
 				return !Float.isNaN(p) && same(p, e.pitch) && !s.lost;
 			}
 			case TRADE: {
-				float p = s.trade();
+				// Emptying the result slot re-checks the offer first, which sounds like a click when
+				// the villager has been quiet long enough. The trade itself then follows at once.
+				float p = s.ls > -60 ? s.click() : s.trade();
 				return same(p, e.pitch) && !s.lost;
 			}
 			case CLOSE:
