@@ -5,3 +5,4 @@ accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$TradeSou
 accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$MapForEmeralds
 accessible class net/minecraft/entity/living/mob/passive/VillagerEntity$RandomAmount
 accessible field net/minecraft/client/gui/screen/inventory/menu/VillagerScreen currentPage I
+accessible field net/minecraft/entity/living/LivingEntity EFFECT_PARTICLES_COLOR Lnet/minecraft/entity/data/DataAttribute;

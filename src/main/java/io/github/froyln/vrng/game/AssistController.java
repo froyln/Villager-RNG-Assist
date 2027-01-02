@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screen.inventory.menu.VillagerScreen;
 import net.minecraft.client.sound.instance.SimpleSoundInstance;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.living.LivingEntity;
 import net.minecraft.entity.living.mob.passive.VillagerEntity;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.LiteralText;
@@ -404,6 +405,15 @@ public final class AssistController {
 			}
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
+		if (tracker == null && crackJob == null && catchupJob == null && hasEffectParticles(villager)) {
+			for (GameClock.SoundRecord s : fresh) if (s.trade) noteEarlyTrade(mc);
+			crackTicks.clear();
+			crackPitches.clear();
+			headline = "Villager is regenerating — wait a few seconds";
+			detail = "Its effect particles use up random numbers (10 s after a level-up).";
+			subDetail = "Keep the GUI open; clicking starts counting afterwards.";
+			return;
+		}
 		if (tracker == null) {
 			for (GameClock.SoundRecord s : fresh) {
 				if (s.trade) noteEarlyTrade(mc);
@@ -486,6 +496,11 @@ public final class AssistController {
 				subDetail = clickCooldownHint();
 			}
 		}
+	}
+
+	/** Potion particles draw random numbers every tick, which neither cracker nor simulator model. */
+	private static boolean hasEffectParticles(VillagerEntity v) {
+		return (Integer) v.getSyncedData().get(LivingEntity.EFFECT_PARTICLES_COLOR) > 0;
 	}
 
 	/** A trade before the seed is known cannot be simulated, but a first use always unlocks. */
