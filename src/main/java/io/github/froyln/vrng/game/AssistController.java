@@ -90,7 +90,6 @@ public final class AssistController {
 	private List<Offer> initialOffers = new ArrayList<>();
 	private int[] offerUses = new int[0];
 	private int[] offerMaxUses = new int[0];
-	private int disabledOffers, toolUses, maxTradeUses = 7;
 	private Targets.Objective objective;
 
 	// Sound collection & cracking
@@ -1149,10 +1148,11 @@ public final class AssistController {
 		int page = openPage(mc);
 		// Not while a trade is pending: the simulators count that use themselves when they replay it.
 		if (!tradePending && page >= 0) {
-			int uses = offerUses[page], max = offerMaxUses[page];
+			int uses = offerUses[page], max = offerMaxUses[page], disabled = disabledOffersExcept(page);
 			tracker.forEach(s -> {
 				s.toolUses = uses;
 				s.maxTradeUses = max;
+				s.disabledOffers = disabled;
 			});
 		}
 		feedSoundsInto(tracker, list);
@@ -1166,6 +1166,15 @@ public final class AssistController {
 			}
 		}
 		return moved;
+	}
+
+	/** Used-up offers, not counting {@code page}, whose uses the simulators track themselves. */
+	private int disabledOffersExcept(int page) {
+		int n = 0;
+		for (int i = 0; i < offerUses.length; i++) {
+			if (i != page && offerUses[i] >= offerMaxUses[i]) n++;
+		}
+		return n;
 	}
 
 	/** Index of the trade page on screen, or -1. */
@@ -1192,9 +1201,12 @@ public final class AssistController {
 		ctx.profession = profession;
 		ctx.career = career;
 		ctx.level = level;
-		ctx.disabledOffers = disabledOffers;
-		ctx.toolUses = toolUses;
-		ctx.maxTradeUses = maxTradeUses;
+		int page = openPage(mc);
+		ctx.disabledOffers = disabledOffersExcept(page);
+		if (page >= 0) {
+			ctx.toolUses = offerUses[page];
+			ctx.maxTradeUses = offerMaxUses[page];
+		}
 		ctx.needsInit = tradeUnlockedReset;
 		ctx.resetTimer = tradeUnlockedReset ? lastKnownResetTimer : 0;
 		long nowServer = GameClock.currentTick();
@@ -1217,23 +1229,16 @@ public final class AssistController {
 		if (trader == null) return out;
 		TradeOffers list = trader.getOffers(mc.player);
 		if (list == null) return out;
-		int disabled = 0, uses = 0, maxUses = 7;
 		int[] uArr = new int[list.size()];
 		int[] mArr = new int[list.size()];
 		for (int i = 0; i < list.size(); i++) {
 			TradeOffer r = list.get(i);
 			out.add(VanillaTradeGen.fromRecipe(r));
-			if (r.isDisabled()) disabled++;
 			uArr[i] = r.getUses();
 			mArr[i] = r.getMaxUses();
-			uses = uArr[i];
-			maxUses = mArr[i];
 		}
 		this.offerUses = uArr;
 		this.offerMaxUses = mArr;
-		this.disabledOffers = disabled;
-		this.toolUses = uses;
-		this.maxTradeUses = maxUses;
 		return out;
 	}
 
