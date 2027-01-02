@@ -21,8 +21,10 @@ public final class GameClock {
 		public final double x, y, z;
 		public final long arrivalNs;
 		public final long serverTick;
+		/** The villager answered a click on the result slot: a completed trade. */
+		public final boolean trade;
 
-		SoundRecord(String name, float pitch, double x, double y, double z, long arrivalNs, long serverTick) {
+		SoundRecord(String name, float pitch, double x, double y, double z, long arrivalNs, long serverTick, boolean trade) {
 			this.name = name;
 			this.pitch = pitch;
 			this.x = x;
@@ -30,14 +32,11 @@ public final class GameClock {
 			this.z = z;
 			this.arrivalNs = arrivalNs;
 			this.serverTick = serverTick;
+			this.trade = trade;
 		}
 
 		public boolean isAmbient() {
 			return name.endsWith(".ambient");
-		}
-
-		public boolean isYes() {
-			return name.endsWith(".yes");
 		}
 
 		public boolean isTradeOrClick() {
@@ -129,12 +128,24 @@ public final class GameClock {
 		remote = !isLocal;
 		long tick = RemoteClock.soundTick(nowNs);
 		synchronized (sounds) {
-			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
+			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick, answersResultClick(path, nowNs)));
 			if (sounds.size() > 4096) {
 				sounds.subList(0, 1024).clear();
 				soundBaseIndex += 1024L;
 			}
 		}
+	}
+
+	/**
+	 * A trade sound follows its result click by at least the round trip. Anything sooner belongs to
+	 * an earlier click, usually the payment that was put in just before.
+	 */
+	private static boolean answersResultClick(String path, long nowNs) {
+		long clicked = lastResultClickNs;
+		if (clicked <= 0L || !path.endsWith(".yes")) return false;
+		long rttNs = Math.max(0L, measuredRttMs()) * 1_000_000L;
+		long delay = nowNs - clicked;
+		return delay >= rttNs - 10_000_000L && delay >= 0L && delay < 600_000_000L + rttNs;
 	}
 
 	/** Called on the Netty thread when InventoryMenuConfirmS2CPacket arrives on the client. */

@@ -78,6 +78,8 @@ public final class AssistController {
 	private int lastKnownResetTimer;
 	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
 	private boolean tradePending;
+	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
+	private boolean replan;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -262,6 +264,7 @@ public final class AssistController {
 		tradeUnlockedReset = false;
 		lastKnownResetTimer = 0;
 		tradePending = false;
+		replan = false;
 	}
 
 	public void tick(Minecraft mc) {
@@ -388,6 +391,7 @@ public final class AssistController {
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker == null) {
 			for (GameClock.SoundRecord s : fresh) {
+				if (s.trade) noteEarlyTrade(mc);
 				if (cracking || catchupJob != null) {
 					bufferedSounds.add(s);
 					continue;
@@ -435,19 +439,15 @@ public final class AssistController {
 					readyClickBeepPlayed = false;
 				}
 			}
-			feedTrackerSounds(fresh, false);
+			feedTrackerSounds(mc, fresh);
 			long safeTick = safeTick();
 			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 			if (tracker.size() == 0) {
-				chat(mc, "Lost RNG sync while narrowing — restarting sound collection.");
-				tracker = null;
-				crackTicks.clear();
-				crackPitches.clear();
-				bufferedSounds.clear();
+				relock(mc, "Lost RNG sync while narrowing — restarting sound collection.");
 				return;
 			}
-			if (tracker.unique()) {
+			if (tracker.unique() && !tracker.pendingEvents()) {
 				boolean alreadyUnlocked = false;
 				for (Simulator s : tracker.sims()) {
 					if (s.needsInit && s.resetTimer > 0) {
@@ -470,6 +470,18 @@ public final class AssistController {
 				detail = "Narrowing state: " + tracker.size() + " hypotheses left";
 				subDetail = clickCooldownHint();
 			}
+		}
+	}
+
+	/** A trade before the seed is known cannot be simulated, but a first use always unlocks. */
+	private void noteEarlyTrade(Minecraft mc) {
+		int page = openPage(mc);
+		if (page < 0) return;
+		if (cracking || catchupJob != null) tradePending = true; // replayed from the buffer
+		if (++offerUses[page] == 1) {
+			tradeUnlockedReset = true;
+			lastKnownResetTimer = 40;
+			chat(mc, "Next level unlocked already — keep the GUI open and keep clicking to lock the RNG.");
 		}
 	}
 
@@ -546,6 +558,7 @@ public final class AssistController {
 		crackJob = null;
 		cracking = false;
 		if (hyps == null || hyps.isEmpty()) {
+			tradePending = false;
 			// Sliding window: drop oldest sound and fold in any buffered clicks instead of starting from 0.
 			if (!crackTicks.isEmpty()) {
 				crackTicks.remove(0);
@@ -584,7 +597,7 @@ public final class AssistController {
 		// Run initial catch-up off the render thread so 28k hypotheses never stutter the client.
 		catchupJob = worker.submit(() -> {
 			Tracker t = new Tracker(initialHyps, origin, tol, 0);
-			feedSoundsInto(t, toReplay, false);
+			feedSoundsInto(t, toReplay);
 			if (safeTick > t.now()) t.advanceTo(safeTick);
 			return t;
 		});
@@ -605,10 +618,11 @@ public final class AssistController {
 				crackPitches.remove(0);
 			}
 			bufferedSounds.clear();
+			tradePending = false;
 			return;
 		}
 		tracker = t;
-		feedTrackerSounds(bufferedSounds, false);
+		feedSoundsInto(tracker, bufferedSounds);
 		bufferedSounds.clear();
 		chat(mc, "Cracked! " + tracker.size() + " state hypotheses — keep clicking ~1.5s apart.");
 	}
@@ -633,17 +647,10 @@ public final class AssistController {
 				tracker.addEvent(Tracker.OPEN, new long[]{t - 1L, t, t + 1L}, Float.NaN);
 			}
 		}
-		VillagerScreen vs = (VillagerScreen) mc.screen;
-		int page = Math.max(0, Math.min(vs.currentPage, Math.max(0, offerUses.length - 1)));
-		// Not while a trade is pending: the simulators count that use themselves when they replay it.
-		if (!tradePending && page < offerUses.length) {
+		int page = openPage(mc);
+		if (!tradePending && page >= 0) {
 			int u = offerUses[page];
 			int m = offerMaxUses[page];
-			// Keep simulator hypotheses synced with whichever trade page the player is about to use!
-			tracker.forEach(s -> {
-				s.toolUses = u;
-				s.maxTradeUses = m;
-			});
 			if (u >= m) {
 				headline = "This trade is LOCKED — switch to an unlocked page!";
 				detail = "Page " + (page + 1) + " is disabled (" + u + "/" + m + " uses).";
@@ -660,33 +667,28 @@ public final class AssistController {
 				}
 			}
 		}
-		List<GameClock.SoundRecord> fresh = drainNearSounds();
-		if (feedTrackerSounds(fresh, true)) {
-			tradePending = true;
-			if (page < offerUses.length) offerUses[page]++;
-		}
+		feedTrackerSounds(mc, drainNearSounds());
 		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
-			chat(mc, "Lost RNG sync during trade — press F7 to restart.");
-			phase = Phase.IDLE;
+			if (tradePending && page >= 0 && offerUses[page] == 1) {
+				tradeUnlockedReset = true; // a first use always unlocks
+				lastKnownResetTimer = 40;
+			}
+			relock(mc, "Lost RNG sync during trade — click payment item to re-sync!");
 			return;
 		}
 		if (tradePending && !tracker.pendingEvents()) {
 			tradePending = false;
-			boolean anyNeedsInit = false;
-			int remReset = 40;
+			boolean unlocked = false;
 			for (Simulator s : tracker.sims()) {
 				if (s.needsInit && s.resetTimer > 0) {
-					anyNeedsInit = true;
-					remReset = s.resetTimer;
+					unlocked = true;
 					break;
 				}
 			}
-			if (anyNeedsInit) {
-				tradeUnlockedReset = true;
-				lastKnownResetTimer = remReset;
+			if (unlocked) {
 				startPlanning(mc);
 			} else {
 				headline = "Trade didn't unlock next level — trade ONCE MORE!";
@@ -714,8 +716,27 @@ public final class AssistController {
 		return -1;
 	}
 
+	/** Starts over from sound collection, keeping what is known about the villager and its reset. */
+	private void relock(Minecraft mc, String why) {
+		cancelJobs();
+		cracking = false;
+		tracker = null;
+		window = null;
+		tradePending = false;
+		replan = false;
+		crackTicks.clear();
+		crackPitches.clear();
+		bufferedSounds.clear();
+		phase = Phase.COLLECT_SOUNDS;
+		chat(mc, why);
+	}
+
 	private void startPlanning(Minecraft mc) {
 		phase = Phase.PLANNING;
+		tradeUnlockedReset = true;
+		lastKnownResetTimer = tracker.sims().get(0).resetTimer;
+		tradePending = false;
+		replan = false;
 		window = null;
 		cueLocked = false;
 		planProgressPct.set(0);
@@ -747,19 +768,24 @@ public final class AssistController {
 			handleEarlyClose(mc);
 			return;
 		}
-		List<GameClock.SoundRecord> fresh = drainNearSounds();
-		feedTrackerSounds(fresh, false);
+		if (feedTrackerSounds(mc, drainNearSounds())) replan = true;
 		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
-			cancelJobs();
-			tracker = null;
-			crackTicks.clear();
-			crackPitches.clear();
-			bufferedSounds.clear();
-			phase = Phase.COLLECT_SOUNDS;
-			chat(mc, "RNG desynced during planning (external interference) — click payment item to re-sync!");
+			relock(mc, "RNG desynced during planning (external interference) — click payment item to re-sync!");
+			return;
+		}
+
+		if (replan) {
+			headline = "You clicked a slot — plan changes...";
+			subDetail = "Keep the GUI open and leave the slots alone!";
+			if (tracker.pendingEvents()) return;
+			if (tracker.unique()) {
+				startPlanning(mc);
+			} else {
+				phase = Phase.COLLECT_SOUNDS; // plans by itself once locked again
+			}
 			return;
 		}
 
@@ -845,27 +871,29 @@ public final class AssistController {
 
 	private void tickCountdown(Minecraft mc) {
 		// Keep tracker synced with any ambient sounds while waiting
-		List<GameClock.SoundRecord> fresh = drainNearSounds();
-		feedTrackerSounds(fresh, false);
+		boolean moved = feedTrackerSounds(mc, drainNearSounds());
 		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
-			Metronome.stop();
-			cueLocked = false;
-			window = null;
-			tracker = null;
-			crackTicks.clear();
-			crackPitches.clear();
-			bufferedSounds.clear();
-			phase = Phase.COLLECT_SOUNDS;
-			chat(mc, "RNG desynced during wait (zombie/ambient mismatch) — click payment item to re-sync!");
+			relock(mc, "RNG desynced during wait (zombie/ambient mismatch) — click payment item to re-sync!");
 			return;
 		}
 
 		// Did the player close the GUI?
 		if (!(mc.screen instanceof VillagerScreen) || GameClock.lastClientCloseSeq != closeSeqAtCountdown) {
 			onPlayerClosedGui(mc);
+			return;
+		}
+
+		if (moved) {
+			// Any click the villager answers uses up random numbers, so the window is worthless now.
+			Metronome.stop();
+			cueLocked = false;
+			window = null;
+			replan = true;
+			phase = Phase.PLANNING;
+			chat(mc, "You clicked a trade slot, which changed the RNG — planning again. Don't touch the slots!");
 			return;
 		}
 
@@ -1023,7 +1051,7 @@ public final class AssistController {
 		// Keep feeding ambient sounds
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
-			feedTrackerSounds(fresh, false);
+			feedTrackerSounds(mc, fresh);
 			long safeTick = safeTick();
 			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 		}
@@ -1053,8 +1081,6 @@ public final class AssistController {
 				}
 			}
 			if (stillPending) {
-				tradeUnlockedReset = true;
-				lastKnownResetTimer = rem;
 				if (!closeHit) {
 					config.reopenSaves++;
 					config.save();
@@ -1118,34 +1144,47 @@ public final class AssistController {
 		return out;
 	}
 
-	private boolean feedTrackerSounds(List<GameClock.SoundRecord> list, boolean allowTrade) {
-		return feedSoundsInto(tracker, list, allowTrade);
+	/** Feeds new sounds to the tracker. True when the player clicked or traded, which moves the RNG. */
+	private boolean feedTrackerSounds(Minecraft mc, List<GameClock.SoundRecord> list) {
+		int page = openPage(mc);
+		// Not while a trade is pending: the simulators count that use themselves when they replay it.
+		if (!tradePending && page >= 0) {
+			int uses = offerUses[page], max = offerMaxUses[page];
+			tracker.forEach(s -> {
+				s.toolUses = uses;
+				s.maxTradeUses = max;
+			});
+		}
+		feedSoundsInto(tracker, list);
+		boolean moved = false;
+		for (GameClock.SoundRecord s : list) {
+			if (s.serverTick <= 0L || !s.isTradeOrClick()) continue;
+			moved = true;
+			if (s.trade) {
+				tradePending = true;
+				if (page >= 0) offerUses[page]++;
+			}
+		}
+		return moved;
 	}
 
-	private static boolean feedSoundsInto(Tracker target, List<GameClock.SoundRecord> list, boolean allowTrade) {
-		boolean tradeHeard = false;
+	/** Index of the trade page on screen, or -1. */
+	private int openPage(Minecraft mc) {
+		if (!(mc.screen instanceof VillagerScreen) || offerUses.length == 0) return -1;
+		return Math.max(0, Math.min(((VillagerScreen) mc.screen).currentPage, offerUses.length - 1));
+	}
+
+	private static void feedSoundsInto(Tracker target, List<GameClock.SoundRecord> list) {
 		for (GameClock.SoundRecord s : list) {
 			if (s.serverTick <= 0L) continue;
 			if (s.isAmbient()) {
 				target.addAmbient(s.serverTick, s.pitch);
-				continue;
-			}
-			if (!s.isTradeOrClick()) continue;
-			// Allow ±1 tick packet-boundary tolerance so pure client-side RemoteClock never drops a valid sound.
-			long[] cands = new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L};
-			// Use lastResultClickNs (slot 2 only) so depositing the item into inventory never clobbers trade detection.
-			boolean recentResultClick = allowTrade && s.isYes()
-					&& GameClock.lastResultClickNs > 0L
-					&& (s.arrivalNs - GameClock.lastResultClickNs) >= 0L
-					&& (s.arrivalNs - GameClock.lastResultClickNs) < 600_000_000L + GameClock.rttMs() * 1_000_000L;
-			if (recentResultClick) {
-				target.addEvent(Tracker.TRADE, cands, s.pitch);
-				tradeHeard = true;
-			} else {
-				target.addEvent(Tracker.CLICK, cands, s.pitch);
+			} else if (s.isTradeOrClick()) {
+				// Allow +/-1 tick of packet jitter.
+				long[] cands = new long[]{s.serverTick - 1L, s.serverTick, s.serverTick + 1L};
+				target.addEvent(s.trade ? Tracker.TRADE : Tracker.CLICK, cands, s.pitch);
 			}
 		}
-		return tradeHeard;
 	}
 
 	private Simulator buildContext(Minecraft mc, long originTick) {

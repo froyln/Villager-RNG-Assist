@@ -407,4 +407,21 @@ public class CoreTest {
 		}
 		assertTrue(runs > 30);
 	}
+
+	@Test
+	public void paymentSoundIsNotMistakenForTheTradeOnSlowServers() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long ms = 1_000_000L, t0 = 1_000L * ms;
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, t0);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, t0 + 200 * ms);
+		// Result clicked 150 ms after paying: the payment's sound arrives after that click.
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(2, (short) 2, t0 + 150 * ms);
+		io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager.yes", 1f, 0, 0, 0, false, t0 + 210 * ms);
+		io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager.yes", 1f, 0, 0, 0, false, t0 + 360 * ms);
+		java.util.List<io.github.froyln.vrng.game.GameClock.SoundRecord> heard =
+				io.github.froyln.vrng.game.GameClock.soundsSince(0L, new long[1]);
+		assertTrue(!heard.get(0).trade);
+		assertTrue(heard.get(1).trade);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }
