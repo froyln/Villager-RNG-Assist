@@ -909,11 +909,13 @@ public final class AssistController {
 	/** Swaps between the soonest and the widest window, before the countdown audio starts. */
 	public void switchWindow(Minecraft mc) {
 		if (phase != Phase.COUNTDOWN || window == null || window.alternative == null || cueLocked) return;
-		if (window.alternative.first - GameClock.currentTick() < 60L) {
-			chat(mc, "The other window is too close or already passed.");
+		Planner.Window next = window.alternative;
+		while (next != window && next.first - GameClock.currentTick() < 60L) next = next.alternative;
+		if (next == window) {
+			chat(mc, "The other windows are too close or already passed.");
 			return;
 		}
-		window = window.alternative;
+		window = next;
 		updateTargetCenterNs(mc);
 		chat(mc, "Now aiming: " + window);
 	}
