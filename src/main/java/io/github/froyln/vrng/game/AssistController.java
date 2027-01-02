@@ -313,8 +313,14 @@ public final class AssistController {
 		}
 	}
 
+	/** True while the trade GUI of the tracked villager, not of a neighbour, is on screen. */
+	private boolean villagerOpen(Minecraft mc) {
+		return mc.screen instanceof VillagerScreen && villager != null
+				&& GameClock.lastInteractEntityId == villager.getNetworkId();
+	}
+
 	private void tickWaitGui(Minecraft mc) {
-		if (!(mc.screen instanceof VillagerScreen)) return;
+		if (!villagerOpen(mc)) return;
 		List<Offer> current = readOffers(mc);
 		if (current.isEmpty()) return;
 		if (Targets.chosen(current, objective, new ArrayList<>()) != null) {
@@ -366,7 +372,7 @@ public final class AssistController {
 	}
 
 	private void tickCollectSounds(Minecraft mc) {
-		if (!(mc.screen instanceof VillagerScreen)) {
+		if (!villagerOpen(mc)) {
 			if (guiWasOpen) {
 				guiWasOpen = false;
 				if (tracker == null) {
@@ -629,7 +635,7 @@ public final class AssistController {
 	}
 
 	private void tickWaitTrade(Minecraft mc) {
-		if (!(mc.screen instanceof VillagerScreen)) {
+		if (!villagerOpen(mc)) {
 			if (guiWasOpen) {
 				guiWasOpen = false;
 				if (tracker != null) {
@@ -764,7 +770,7 @@ public final class AssistController {
 	}
 
 	private void tickPlanning(Minecraft mc) {
-		if (!(mc.screen instanceof VillagerScreen)) {
+		if (!villagerOpen(mc)) {
 			// Player closed early while planning
 			handleEarlyClose(mc);
 			return;
@@ -882,7 +888,7 @@ public final class AssistController {
 		}
 
 		// Did the player close the GUI?
-		if (!(mc.screen instanceof VillagerScreen) || GameClock.lastClientCloseSeq != closeSeqAtCountdown) {
+		if (!villagerOpen(mc) || GameClock.lastClientCloseSeq != closeSeqAtCountdown) {
 			onPlayerClosedGui(mc);
 			return;
 		}
@@ -1063,7 +1069,7 @@ public final class AssistController {
 		// Did the player reopen the trade GUI before the 40-tick reset finished?
 		// - On a MISS: intentional save! Pause reset and re-plan a new window.
 		// - On a HIT: accidental early reopen! Pause reset and re-plan so the level isn't wasted.
-		if (reopenTick < 0L && mc.screen instanceof VillagerScreen) {
+		if (reopenTick < 0L && villagerOpen(mc)) {
 			long at = GameClock.lastClientInteractEstTick >= actualCloseTick
 					? GameClock.lastClientInteractEstTick
 					: nowTick;
@@ -1126,7 +1132,7 @@ public final class AssistController {
 	}
 
 	private void tickDone(Minecraft mc) {
-		if (mc.screen instanceof VillagerScreen) {
+		if (villagerOpen(mc)) {
 			List<Offer> now = readOffers(mc);
 			if (now.size() > initialOffers.size()) {
 				List<Offer> added = now.subList(initialOffers.size(), now.size());
@@ -1149,9 +1155,20 @@ public final class AssistController {
 		for (GameClock.SoundRecord s : copy) {
 			double dx = s.x - site[0], dy = s.y - site[1], dz = s.z - site[2];
 			// Tight 0.85-block radius prevents neighboring villagers in trading halls from poisoning the tracker.
-			if (dx * dx + dy * dy + dz * dz < 0.72) out.add(s);
+			double d = dx * dx + dy * dy + dz * dz;
+			if (d < 0.72 && !closerToOther(s, d)) out.add(s);
 		}
 		return out;
+	}
+
+	/** Packed trading halls put neighbours within the radius; a sound belongs to the nearest villager. */
+	private boolean closerToOther(GameClock.SoundRecord s, double distSq) {
+		for (Entity e : villager.world.entities) {
+			if (!(e instanceof VillagerEntity) || e == villager) continue;
+			double dx = s.x - e.x, dy = s.y - e.y, dz = s.z - e.z;
+			if (dx * dx + dy * dy + dz * dz < distSq) return true;
+		}
+		return false;
 	}
 
 	/** Feeds new sounds to the tracker. True when the player clicked or traded, which moves the RNG. */
@@ -1190,7 +1207,7 @@ public final class AssistController {
 
 	/** Index of the trade page on screen, or -1. */
 	private int openPage(Minecraft mc) {
-		if (!(mc.screen instanceof VillagerScreen) || offerUses.length == 0) return -1;
+		if (!villagerOpen(mc) || offerUses.length == 0) return -1;
 		return Math.max(0, Math.min(((VillagerScreen) mc.screen).currentPage, offerUses.length - 1));
 	}
 
@@ -1235,7 +1252,7 @@ public final class AssistController {
 
 	private List<Offer> readOffers(Minecraft mc) {
 		List<Offer> out = new ArrayList<>();
-		if (!(mc.screen instanceof VillagerScreen)) return out;
+		if (!villagerOpen(mc)) return out;
 		Trader trader = ((VillagerScreen) mc.screen).getTrader();
 		if (trader == null) return out;
 		TradeOffers list = trader.getOffers(mc.player);
@@ -1255,6 +1272,10 @@ public final class AssistController {
 
 	private static VillagerEntity nearestVillager(Minecraft mc, double maxDist) {
 		double maxSq = maxDist * maxDist;
+		if (mc.screen instanceof VillagerScreen) {
+			Entity trading = mc.world.getEntity(GameClock.lastInteractEntityId);
+			if (trading instanceof VillagerEntity) return (VillagerEntity) trading;
+		}
 		// Prefer the adult villager directly under the player's crosshair (essential in trading halls).
 		if (mc.crosshairTarget != null && mc.crosshairTarget.entity instanceof VillagerEntity) {
 			VillagerEntity looked = (VillagerEntity) mc.crosshairTarget.entity;

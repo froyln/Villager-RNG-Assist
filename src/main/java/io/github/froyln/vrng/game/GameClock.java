@@ -57,7 +57,8 @@ public final class GameClock {
 
 	public static volatile long lastClientInteractNs = 0L;
 	public static volatile long lastClientInteractEstTick = -1L;
-	public static volatile long lastClientInteractSeq = 0L;
+	/** Network id of the entity last right-clicked, or -1. */
+	public static volatile int lastInteractEntityId = -1;
 
 	public static volatile int lastClickSlot = -1;
 	public static volatile long lastClickNs = 0L;
@@ -99,7 +100,7 @@ public final class GameClock {
 		lastClientCloseSeq = 0L;
 		lastClientInteractNs = 0L;
 		lastClientInteractEstTick = -1L;
-		lastClientInteractSeq = 0L;
+		lastInteractEntityId = -1;
 		lastClickSlot = -1;
 		lastClickNs = 0L;
 		lastResultClickNs = 0L;
@@ -207,11 +208,14 @@ public final class GameClock {
 		lastClientCloseSeq++;
 	}
 
-	/** Called when the client sends PlayerInteractEntityC2SPacket. */
-	public static void onClientSendInteract(long nowNs) {
+	/** Called when the client right-clicks an entity. */
+	public static void onClientSendInteract(int entityId, long nowNs) {
+		// Holding the button keeps sending until the GUI shows up, but the first click opens it.
+		if (entityId == lastInteractEntityId && lastClientInteractNs > lastClientCloseNs
+				&& nowNs - lastClientInteractNs < 1_000_000_000L) return;
+		lastInteractEntityId = entityId;
 		lastClientInteractNs = nowNs;
 		lastClientInteractEstTick = processedTick(nowNs);
-		lastClientInteractSeq++;
 	}
 
 	/** Called when the client sends InventoryMenuClickSlotC2SPacket. */

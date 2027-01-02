@@ -424,4 +424,20 @@ public class CoreTest {
 		assertTrue(heard.get(1).trade);
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void heldRightClickKeepsTheFirstReopenTick() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long s = 1_000_000_000L;
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1000L, 0L, true, s);
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1020L, 20L, true, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(2 * s + 100_000_000L);
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s + 500_000_000L);
+		long first = io.github.froyln.vrng.game.GameClock.lastClientInteractEstTick;
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s + 700_000_000L);
+		assertEquals(first, io.github.froyln.vrng.game.GameClock.lastClientInteractEstTick);
+		assertEquals(io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick + 8L, first);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
 }
