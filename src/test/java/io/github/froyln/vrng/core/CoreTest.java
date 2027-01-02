@@ -162,9 +162,9 @@ public class CoreTest {
 	public void remoteClockLocksOn20TickPeriodicUpdates() {
 		RemoteClock.clear();
 		assertTrue(!RemoteClock.ready());
-		RemoteClock.anchor(1001L, 1_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		RemoteClock.anchor(1001L, 1_000_000_000L);
 		assertTrue(!RemoteClock.ready());
-		RemoteClock.anchor(1021L, 2_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		RemoteClock.anchor(1021L, 2_000_000_000L);
 		assertTrue(RemoteClock.ready());
 		assertEquals(1021L, RemoteClock.tickNow(2_000_000_000L));
 		assertEquals(1022L, RemoteClock.tickNow(2_050_000_000L));
@@ -333,5 +333,16 @@ public class CoreTest {
 		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
 		assertEquals(noPing + 6L, io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick);
 		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void clickSoundsSurviveJitterAroundTheTickStart() {
+		RemoteClock.clear();
+		RemoteClock.anchor(1001L, 1_000_000_000L);
+		RemoteClock.anchor(1021L, 2_000_000_000L);
+		for (long jitterMs = -15L; jitterMs <= 25L; jitterMs += 5L) {
+			assertEquals(1025L, RemoteClock.soundTick(2_200_000_000L + jitterMs * 1_000_000L));
+		}
+		RemoteClock.clear();
 	}
 }

@@ -117,8 +117,7 @@ public final class GameClock {
 		remote = !isLocal;
 		packetDaylightStopped = timeOfDay < 0L;
 		packetTimeOfDay = Math.abs(timeOfDay);
-		long centerNs = isLocal ? RemoteClock.LOCAL_CENTER_NS : RemoteClock.REMOTE_CENTER_NS;
-		RemoteClock.anchor(totalWorldTime + 1L, nowNs, centerNs);
+		RemoteClock.anchor(totalWorldTime + 1L, nowNs);
 	}
 
 	/** Called on the Netty thread when a villager sound packet arrives on the client. */
@@ -128,7 +127,7 @@ public final class GameClock {
 		if (!(path.endsWith(".ambient") || path.endsWith(".trading")
 				|| path.endsWith(".yes") || path.endsWith(".no"))) return;
 		remote = !isLocal;
-		long tick = serverTickAt(nowNs);
+		long tick = RemoteClock.soundTick(nowNs);
 		synchronized (sounds) {
 			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
 			if (sounds.size() > 4096) {
