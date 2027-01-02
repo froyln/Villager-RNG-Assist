@@ -121,6 +121,8 @@ public final class AssistController {
 	private long targetCenterNs;
 	private int lastBeatPlayed = -1;
 	private long closeSeqAtCountdown;
+	/** Close packets sent while the GUI was last seen open. */
+	private long closeSeqWhileOpen;
 	private long escPressNs;
 	private boolean escWasDown;
 
@@ -326,6 +328,19 @@ public final class AssistController {
 			default:
 				break;
 		}
+		if (villagerOpen(mc)) closeSeqWhileOpen = GameClock.lastClientCloseSeq;
+	}
+
+	/** False when the GUI vanished without our close packet: the server closed it. */
+	private boolean closedByPlayer() {
+		return GameClock.lastClientCloseSeq != closeSeqWhileOpen;
+	}
+
+	/** Server tick of the close that was just noticed. */
+	private long noticedCloseTick() {
+		return closedByPlayer() && GameClock.lastClientCloseEstTick > 0
+				? GameClock.lastClientCloseEstTick
+				: GameClock.currentTick();
 	}
 
 	/** True while the trade GUI of the tracked villager, not of a neighbour, is on screen. */
@@ -395,7 +410,7 @@ public final class AssistController {
 					crackPitches.clear();
 					bufferedSounds.clear();
 				} else {
-					long t = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick();
+					long t = noticedCloseTick();
 					tracker.addEvent(Tracker.CLOSE, new long[]{t - 1L, t, t + 1L}, Float.NaN);
 				}
 			}
@@ -702,7 +717,7 @@ public final class AssistController {
 			if (guiWasOpen) {
 				guiWasOpen = false;
 				if (tracker != null) {
-					long t = GameClock.lastClientCloseEstTick > 0 ? GameClock.lastClientCloseEstTick : GameClock.currentTick();
+					long t = noticedCloseTick();
 					tracker.addEvent(Tracker.CLOSE, new long[]{t - 1L, t, t + 1L}, Float.NaN);
 				}
 			}
@@ -1045,14 +1060,11 @@ public final class AssistController {
 
 	private void handleEarlyClose(Minecraft mc) {
 		// Player closed during PLANNING; treat as a miss so they can reopen right away!
-		long closeTick = GameClock.lastClientCloseEstTick > 0
-				? GameClock.lastClientCloseEstTick
-				: Math.max(tracker.now(), GameClock.currentTick());
-		enterPostClose(mc, closeTick, false, 0L);
+		enterPostClose(mc, noticedCloseTick(), false, 0L);
 	}
 
 	private void onPlayerClosedGui(Minecraft mc) {
-		long sendNs = GameClock.lastClientCloseNs > 0 ? GameClock.lastClientCloseNs : System.nanoTime();
+		long sendNs = closedByPlayer() ? GameClock.lastClientCloseNs : System.nanoTime();
 		if (sendNs - targetCenterNs < -200_000_000L) Metronome.stop();
 		// Prefer frame-accurate physical Esc keydown timestamp (avoids 50 ms client-tick quantization).
 		boolean haveKeyPress = escPressNs > 0L && Math.abs(sendNs - escPressNs) < 200_000_000L;
@@ -1062,13 +1074,11 @@ public final class AssistController {
 		} else {
 			lastErrorMs = ((haveKeyPress ? escPressNs : sendNs) - targetCenterNs) / 1_000_000.0 - calibration.biasMs();
 		}
-		if (Math.abs(lastErrorMs) <= 350.0) calibration.recordResidualMs(lastErrorMs);
+		if (closedByPlayer() && Math.abs(lastErrorMs) <= 350.0) calibration.recordResidualMs(lastErrorMs);
 		config.calibrationSamples = calibration.serialize();
 		config.save();
 
-		long closeTick = GameClock.lastClientCloseEstTick > 0
-				? GameClock.lastClientCloseEstTick
-				: GameClock.currentTick() + 1L;
+		long closeTick = noticedCloseTick();
 
 		boolean hit = evaluateCloseHit(closeTick);
 		long delta = closeDelta(closeTick, hit);
