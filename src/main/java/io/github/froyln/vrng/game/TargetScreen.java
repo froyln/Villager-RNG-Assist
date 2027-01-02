@@ -57,6 +57,8 @@ public final class TargetScreen extends Screen {
 	private final List<String> customExtras = new ArrayList<>();
 	private final AssistStats stats;
 	private int maxBookPrice = -1;
+	/** Price caps set per book in the config file; kept until the Max Price button or a preset is used. */
+	private final java.util.Map<String, Integer> ownCaps = new java.util.HashMap<>();
 
 	public TargetScreen(AssistConfig config, Screen parent) {
 		this.parent = parent;
@@ -69,6 +71,7 @@ public final class TargetScreen extends Screen {
 		selected.clear();
 		customExtras.clear();
 		maxBookPrice = -1;
+		ownCaps.clear();
 		if (raw == null) return;
 		Set<String> known = new LinkedHashSet<>();
 		for (String[] b : BOOKS) known.add(b[0]);
@@ -89,10 +92,15 @@ public final class TargetScreen extends Screen {
 			}
 			if (known.contains(base)) {
 				selected.add(base);
-				if (price > 0) maxBookPrice = price;
+				ownCaps.put(base, price);
 			} else {
 				customExtras.add(s);
 			}
+		}
+		// One shared price is what the button shows; otherwise every book keeps its own.
+		if (new java.util.HashSet<>(ownCaps.values()).size() == 1) {
+			maxBookPrice = ownCaps.values().iterator().next();
+			ownCaps.clear();
 		}
 		if (selected.isEmpty() && customExtras.isEmpty()) {
 			selected.add("unbreaking3");
@@ -144,6 +152,7 @@ public final class TargetScreen extends Screen {
 	}
 
 	private String maxPriceLabel() {
+		if (!ownCaps.isEmpty()) return "Max Price: per book";
 		return maxBookPrice <= 0 ? "Max Price: Any" : "Max Price: <= " + maxBookPrice + " em.";
 	}
 
@@ -168,7 +177,8 @@ public final class TargetScreen extends Screen {
 	private void commitConfig() {
 		List<String> parts = new ArrayList<>();
 		for (String k : selected) {
-			parts.add(maxBookPrice > 0 ? k + ":" + maxBookPrice : k);
+			int cap = ownCaps.getOrDefault(k, maxBookPrice);
+			parts.add(cap > 0 ? k + ":" + cap : k);
 		}
 		parts.addAll(customExtras);
 		if (parts.isEmpty()) parts.add("unbreaking3");
@@ -194,6 +204,7 @@ public final class TargetScreen extends Screen {
 			int idx = id - ID_PRESET_BASE;
 			selected.clear();
 			customExtras.clear();
+			ownCaps.clear();
 			Set<String> known = new LinkedHashSet<>();
 			for (String[] b : BOOKS) known.add(b[0]);
 			for (String s : QUICK_PRESETS[idx][1].split(",")) {
@@ -204,11 +215,14 @@ public final class TargetScreen extends Screen {
 			for (ButtonWidget b : this.buttons) {
 				if (b.id >= ID_BOOK_BASE && b.id < ID_BOOK_BASE + BOOKS.length) {
 					b.message = bookLabel(b.id - ID_BOOK_BASE);
+				} else if (b.id == ID_MAX_PRICE) {
+					b.message = maxPriceLabel();
 				}
 			}
 			return;
 		}
 		if (id == ID_MAX_PRICE) {
+			ownCaps.clear();
 			int[] opts = {-1, 12, 16, 20, 28, 38};
 			int next = opts[0];
 			for (int i = 0; i < opts.length; i++) {
