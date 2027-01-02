@@ -466,24 +466,7 @@ public final class AssistController {
 					bufferedSounds.add(s);
 					continue;
 				}
-				if (s.isAmbient()) continue;
-				if (!s.isTradeOrClick()) continue;
-				if (s.serverTick <= 0L) continue;
-				if (!crackTicks.isEmpty()) {
-					long gap = s.serverTick - crackTicks.get(crackTicks.size() - 1);
-					if (gap < Crack.MIN_GAP) continue;
-					if (gap > Crack.MAX_GAP) {
-						crackTicks.clear();
-						crackPitches.clear();
-					}
-				}
-				crackTicks.add(s.serverTick);
-				crackPitches.add(s.pitch);
-				lastClickSoundTick = s.serverTick;
-				readyClickBeepPlayed = false;
-				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
-					launchCrack(mc);
-				}
+				collectCrackSound(mc, s);
 			}
 			if (crackJob != null && crackJob.isDone()) {
 				finishCrack(mc);
@@ -640,6 +623,26 @@ public final class AssistController {
 		return String.format(optimal ? "Wait %.1fs for best split click..." : "Wait %.1fs before next click...", rem / 20.0);
 	}
 
+	/** Adds a click sound to the crack input. True when that completed it and started the crack. */
+	private boolean collectCrackSound(Minecraft mc, GameClock.SoundRecord s) {
+		if (!s.isTradeOrClick() || s.serverTick <= 0L) return false;
+		if (!crackTicks.isEmpty()) {
+			long gap = s.serverTick - crackTicks.get(crackTicks.size() - 1);
+			if (gap >= -2L && gap < Crack.MIN_GAP) return false;
+			if (gap < 0L || gap > Crack.MAX_GAP) { // too long ago, or the clock was corrected backwards
+				crackTicks.clear();
+				crackPitches.clear();
+			}
+		}
+		crackTicks.add(s.serverTick);
+		crackPitches.add(s.pitch);
+		lastClickSoundTick = s.serverTick;
+		readyClickBeepPlayed = false;
+		if (crackTicks.size() < Crack.CRACK_SOUNDS) return false;
+		launchCrack(mc);
+		return true;
+	}
+
 	private void launchCrack(Minecraft mc) {
 		cracking = true;
 		bufferedSounds.clear();
@@ -679,23 +682,7 @@ public final class AssistController {
 			List<GameClock.SoundRecord> extra = new ArrayList<>(bufferedSounds);
 			bufferedSounds.clear();
 			for (GameClock.SoundRecord s : extra) {
-				if (s.isAmbient() || !s.isTradeOrClick() || s.serverTick <= 0L) continue;
-				if (!crackTicks.isEmpty()) {
-					long gap = s.serverTick - crackTicks.get(crackTicks.size() - 1);
-					if (gap < Crack.MIN_GAP) continue;
-					if (gap > Crack.MAX_GAP) {
-						crackTicks.clear();
-						crackPitches.clear();
-					}
-				}
-				crackTicks.add(s.serverTick);
-				crackPitches.add(s.pitch);
-				lastClickSoundTick = s.serverTick;
-				readyClickBeepPlayed = false;
-				if (crackTicks.size() >= Crack.CRACK_SOUNDS) {
-					launchCrack(mc);
-					return;
-				}
+				if (collectCrackSound(mc, s)) return;
 			}
 			chat(mc, "Could not crack seed yet — click once more (" + crackTicks.size() + "/" + Crack.CRACK_SOUNDS + " kept).");
 			return;

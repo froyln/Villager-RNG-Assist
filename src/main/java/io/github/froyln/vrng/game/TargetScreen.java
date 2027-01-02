@@ -279,6 +279,12 @@ public final class TargetScreen extends Screen {
 		}
 	}
 
+	/** A pause would stop the server ticks that the clock counts. */
+	@Override
+	public boolean shouldPauseGame() {
+		return false;
+	}
+
 	@Override
 	protected void keyPressed(char chr, int key) {
 		if (key == org.lwjgl.input.Keyboard.KEY_ESCAPE) this.minecraft.openScreen(parent);
