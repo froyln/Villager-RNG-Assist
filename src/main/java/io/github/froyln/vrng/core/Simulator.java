@@ -107,9 +107,14 @@ public final class Simulator implements TradeGen.Rng {
 
 	/** Key of the RNG-relevant state; equal keys behave identically from now on. */
 	public String key() {
+		return rngKey() + " " + resetTimer;
+	}
+
+	/** Like {@link #key()} without the reset timer, which is paused and inaudible while trading. */
+	public String rngKey() {
 		return seed + " " + ls + " " + tc % 3 + " " + trading + " " + lookActive + " " + (lookActive ? look : 0)
 				+ " " + watchingPlayer + " " + (watchingPlayer ? lookPlayer : 0) + " " + watchingEntity + " "
-				+ (watchingEntity ? lookEntity : 0) + " " + randomTickDivider + " " + resetTimer + " " + needsInit
+				+ (watchingEntity ? lookEntity : 0) + " " + randomTickDivider + " " + needsInit
 				+ " " + toolUses + " " + now;
 	}
 

@@ -958,11 +958,7 @@ public final class AssistController {
 	private boolean evaluateCloseHit(long closeTick) {
 		if (window != null && window.contains(closeTick)) return true;
 		List<Simulator> sims = tracker != null ? tracker.sims() : null;
-		if (sims != null && !sims.isEmpty()) {
-			List<Offer> alt = Planner.outcomeAt(sims, closeTick);
-			if (alt != null && Targets.chosen(alt, objective, initialOffers) != null) return true;
-		}
-		return false;
+		return sims != null && !sims.isEmpty() && Planner.goodAt(sims, closeTick, objective, initialOffers);
 	}
 
 	private long closeDelta(long closeTick, boolean hit) {
@@ -991,7 +987,10 @@ public final class AssistController {
 		// Record CLOSE in tracker so if they reopen we know the remaining resetTimer!
 		resetTicksRemainingAtClose = 40;
 		if (tracker != null && tracker.size() > 0) {
-			resetTicksRemainingAtClose = Math.max(1, tracker.sims().get(0).resetTimer);
+			resetTicksRemainingAtClose = 1;
+			for (Simulator s : tracker.sims()) {
+				resetTicksRemainingAtClose = Math.max(resetTicksRemainingAtClose, s.resetTimer);
+			}
 			// Pure client-side clock can be +/-1 tick on a 50 ms boundary, so fork over [t-1, t, t+1].
 			long[] closeCands = new long[]{closeTick - 1L, closeTick, closeTick + 1L};
 			tracker.addEvent(Tracker.CLOSE, closeCands, Float.NaN);

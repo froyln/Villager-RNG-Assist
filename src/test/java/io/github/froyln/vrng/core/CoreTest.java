@@ -377,4 +377,34 @@ public class CoreTest {
 			assertTrue("run " + run, Crack.seeds(ticks, pitches).contains(truth.seed));
 		}
 	}
+
+	@Test
+	public void locksAgainAfterCloseAndReopenWithUncertainTicks() {
+		java.util.Random r = new java.util.Random(7);
+		int runs = 0;
+		for (int run = 0; run < 60; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 30, 60);
+			truth.now = 100L;
+			truth.needsInit = true;
+			truth.resetTimer = 40;
+			Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+			t.addEvent(Tracker.CLOSE, new long[]{109L, 110L, 111L}, Float.NaN);
+			t.addEvent(Tracker.OPEN, new long[]{124L, 125L, 126L}, Float.NaN);
+			while (truth.now < 110L) truth.tick();
+			truth.close();
+			while (truth.now < 125L) truth.tick();
+			truth.open();
+			if (truth.lost) continue; // started walking: not a tracker matter
+			for (int c = 0; c < 6; c++) {
+				for (int k = 0; k < 30; k++) truth.tick();
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				t.advanceTo(at + 2L);
+			}
+			runs++;
+			assertTrue("run " + run, t.unique());
+			assertTrue(t.sims().stream().anyMatch(s -> s.resetTimer == truth.resetTimer));
+		}
+		assertTrue(runs > 30);
+	}
 }
