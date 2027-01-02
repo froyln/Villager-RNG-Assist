@@ -725,7 +725,9 @@ public final class AssistController {
 		final List<Offer> currentCopy = new ArrayList<>(initialOffers);
 		final Targets.Objective obj = this.objective;
 
-		final AtomicBoolean cancel = cancelled;
+		// Fresh token per search: stops a search that is still running and never inherits its cancellation.
+		cancelled.set(true);
+		final AtomicBoolean cancel = cancelled = new AtomicBoolean(false);
 		planJob = worker.submit(() -> Planner.search(snapshot, fromTick, horizon, obj, currentCopy,
 				minWidth, cancel::get, planProgressPct, planWindowsFound));
 	}
