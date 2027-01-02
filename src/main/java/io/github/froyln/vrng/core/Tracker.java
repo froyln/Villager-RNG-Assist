@@ -80,7 +80,7 @@ public final class Tracker {
 	 * Hypotheses this many ticks worse than the best are dropped. A hypothesis running one tick
 	 * off fits every sound within its tolerance, so only its accumulated distance gives it away.
 	 */
-	private static final int MAX_EXTRA_OFF = 3;
+	private final int maxExtraOff;
 
 	private final List<Event> events = new ArrayList<>();
 	private final List<Ambient> ambients = new ArrayList<>();
@@ -99,6 +99,7 @@ public final class Tracker {
 	public Tracker(List<Simulator> initial, long now, int ambientTol, int firstAmbientIdx) {
 		this.now = now;
 		this.ambientTol = ambientTol;
+		this.maxExtraOff = ambientTol + 1;
 		for (Simulator s : initial) {
 			s.now = now;
 			hyps.add(new Hyp(s, new BitSet(), firstAmbientIdx, 0));
@@ -245,7 +246,7 @@ public final class Tracker {
 		}
 		List<Hyp> out = new ArrayList<>(map.values());
 		if (best != Integer.MAX_VALUE) {
-			final int limit = best + MAX_EXTRA_OFF;
+			final int limit = best + maxExtraOff;
 			out.removeIf(h -> h.offBy >= limit);
 		}
 		if (out.size() > maxHyps) {

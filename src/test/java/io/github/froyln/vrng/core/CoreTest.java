@@ -450,4 +450,34 @@ public class CoreTest {
 		assertEquals(12000L, io.github.froyln.vrng.game.GameClock.timeOfDayAt(5050L));
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void locksWithTickToleranceWhenFollowingTheClickHint() {
+		java.util.Random r = new java.util.Random(3);
+		for (int run = 0; run < 3; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			truth.now = 500L;
+			Simulator ctx = new Simulator(0L, -80, 0, true, 40, 70);
+			Tracker t = new Tracker(Crack.hypotheses(java.util.Collections.singleton(truth.seed), 500L, ctx), 500L, 1, 0);
+			int clicks = 0;
+			while (!t.unique() && t.size() > 0 && clicks < 25) {
+				long next = Math.max(truth.now + 22L, t.optimalClickTick(truth.now + 22L, 80));
+				while (truth.now < next) hear(truth, t);
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				for (int i = 0; i < 6; i++) hear(truth, t);
+				t.advanceTo(at + 2L);
+				clicks++;
+			}
+			assertTrue("run " + run + " after " + clicks + " clicks", t.unique());
+			while (truth.now > t.now()) t.advanceTo(truth.now);
+			assertEquals(truth.seed, t.sims().get(0).seed);
+		}
+	}
+
+	private static void hear(Simulator truth, Tracker t) {
+		long at = truth.now;
+		float ambient = truth.tick();
+		if (!Float.isNaN(ambient)) t.addAmbient(at, ambient);
+	}
 }
