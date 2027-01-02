@@ -21,9 +21,9 @@ public final class RemoteClock {
 		final long start;
 		final long arrival;
 
-		Anchor(long tick, long arrival) {
+		Anchor(long tick, long arrival, long start) {
 			this.tick = tick;
-			this.start = arrival - SEND_LEAD_NS;
+			this.start = start - SEND_LEAD_NS;
 			this.arrival = arrival;
 		}
 	}
@@ -31,6 +31,8 @@ public final class RemoteClock {
 	private static volatile Anchor anchor;
 	private static volatile boolean confirmed;
 	private static long pendingTick = Long.MIN_VALUE;
+	/** Arrival minus tick time of the previous time packet, or MAX_VALUE. */
+	private static long lastRawOffset = Long.MAX_VALUE;
 
 	private RemoteClock() {
 	}
@@ -39,6 +41,7 @@ public final class RemoteClock {
 		anchor = null;
 		confirmed = false;
 		pendingTick = Long.MIN_VALUE;
+		lastRawOffset = Long.MAX_VALUE;
 	}
 
 	public static boolean ready() {
@@ -48,7 +51,7 @@ public final class RemoteClock {
 	public static synchronized void anchor(long tick, long arrival) {
 		Anchor a = anchor;
 		if (a == null) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, arrival);
 			confirmed = false;
 			pendingTick = Long.MIN_VALUE;
 			return;
@@ -56,23 +59,29 @@ public final class RemoteClock {
 		long diff = tick - a.tick;
 		if (diff == 0L) return;
 		if (diff > 0L && diff % 20L == 0L) {
-			anchor = new Anchor(tick, arrival);
+			// Packets can only be late, never early, and a lagging server catches up: a single late
+			// packet must not move the clock, two in a row mean the ticks really shifted.
+			long raw = arrival - tick * TICK_NS;
+			long start = Math.min(raw, lastRawOffset) + tick * TICK_NS;
+			lastRawOffset = raw;
+			anchor = new Anchor(tick, arrival, start);
 			confirmed = true;
 			pendingTick = Long.MIN_VALUE;
 			return;
 		}
 		if (!confirmed) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, arrival);
 			pendingTick = Long.MIN_VALUE;
 			return;
 		}
 		if (pendingTick != Long.MIN_VALUE && tick - pendingTick == 20L) {
-			anchor = new Anchor(tick, arrival);
+			anchor = new Anchor(tick, arrival, arrival);
 			confirmed = true;
 			pendingTick = Long.MIN_VALUE;
 			return;
 		}
 		pendingTick = tick;
+		lastRawOffset = Long.MAX_VALUE;
 	}
 
 	public static long tickNow(long nano) {

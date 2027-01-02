@@ -345,4 +345,19 @@ public class CoreTest {
 		}
 		RemoteClock.clear();
 	}
+
+	@Test
+	public void oneLateTimePacketDoesNotMoveTheClock() {
+		RemoteClock.clear();
+		long s = 1_000_000_000L, late = 120_000_000L;
+		RemoteClock.anchor(1000L, s);
+		RemoteClock.anchor(1020L, 2 * s);
+		long before = RemoteClock.startOf(1100L);
+		RemoteClock.anchor(1040L, 3 * s + late);
+		assertEquals(before, RemoteClock.startOf(1100L));
+		// Late again: the server really lost time.
+		RemoteClock.anchor(1060L, 4 * s + late);
+		assertEquals(before + late, RemoteClock.startOf(1100L));
+		RemoteClock.clear();
+	}
 }
