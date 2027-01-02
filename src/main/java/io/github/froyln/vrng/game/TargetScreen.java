@@ -51,12 +51,15 @@ public final class TargetScreen extends Screen {
 	};
 
 	private final AssistConfig config;
+	/** Screen to go back to. Its container stays open on the server, so it must not just vanish. */
+	private final Screen parent;
 	private final Set<String> selected = new LinkedHashSet<>();
 	private final List<String> customExtras = new ArrayList<>();
 	private final AssistStats stats;
 	private int maxBookPrice = -1;
 
-	public TargetScreen(AssistConfig config) {
+	public TargetScreen(AssistConfig config, Screen parent) {
+		this.parent = parent;
 		this.config = config;
 		this.stats = AssistStats.load();
 		parseExisting(config.target);
@@ -134,7 +137,9 @@ public final class TargetScreen extends Screen {
 
 		int actionY = settingsY2 + 25;
 		this.buttons.add(new ButtonWidget(ID_START, cx - 152, actionY, 118, 20, "Save & Start"));
-		this.buttons.add(new ButtonWidget(ID_PRACTICE, cx - 28, actionY, 96, 20, "Practice (F8)"));
+		ButtonWidget practiceButton = new ButtonWidget(ID_PRACTICE, cx - 28, actionY, 96, 20, "Practice (F8)");
+		practiceButton.active = parent == null; // practice needs all GUIs closed
+		this.buttons.add(practiceButton);
 		this.buttons.add(new ButtonWidget(ID_DONE, cx + 74, actionY, 78, 20, "Done"));
 	}
 
@@ -244,20 +249,25 @@ public final class TargetScreen extends Screen {
 			button.message = audioLabel();
 		} else if (id == ID_START) {
 			commitConfig();
-			this.minecraft.openScreen(null);
+			this.minecraft.openScreen(parent);
 			if (VillagerRngAssist.controller != null) {
 				VillagerRngAssist.controller.start(this.minecraft);
 			}
 		} else if (id == ID_PRACTICE) {
 			commitConfig();
-			this.minecraft.openScreen(null);
+			this.minecraft.openScreen(parent);
 			if (VillagerRngAssist.practice != null && !VillagerRngAssist.practice.isActive()) {
 				VillagerRngAssist.practice.toggle(this.minecraft);
 			}
 		} else if (id == ID_DONE) {
 			commitConfig();
-			this.minecraft.openScreen(null);
+			this.minecraft.openScreen(parent);
 		}
+	}
+
+	@Override
+	protected void keyPressed(char chr, int key) {
+		if (key == org.lwjgl.input.Keyboard.KEY_ESCAPE) this.minecraft.openScreen(parent);
 	}
 
 	@Override

@@ -69,7 +69,7 @@ public final class VillagerRngAssist implements ClientModInitializer {
 			boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
 			if (shift) {
 				if (controller.isActive()) controller.stop(mc);
-				mc.openScreen(new io.github.froyln.vrng.game.TargetScreen(config));
+				mc.openScreen(new io.github.froyln.vrng.game.TargetScreen(config, mc.screen));
 			} else if (controller.isActive()) {
 				AssistController.chat(mc, "Assist is running — press F7 to stop before changing target.");
 			} else {
