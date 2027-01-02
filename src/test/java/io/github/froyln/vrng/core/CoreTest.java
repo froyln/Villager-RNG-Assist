@@ -299,4 +299,22 @@ public class CoreTest {
 		assertEquals(4200L, next[0]);
 		io.github.froyln.vrng.game.GameClock.clear();
 	}
+
+	@Test
+	public void tradeIsOnlyDecidedOnceAllCandidateTicksAreSimulated() {
+		Simulator truth = new Simulator(4242424242L, -80, 0, true, 40, 70);
+		truth.now = 100L;
+		Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+		for (int i = 0; i < 10; i++) truth.tick();
+		t.addEvent(Tracker.TRADE, new long[]{109L, 110L, 111L}, truth.trade());
+		// The client hears the sound during tick 110 but may only simulate older ticks.
+		t.advanceTo(109L);
+		assertTrue(t.pendingEvents());
+		assertTrue(!t.sims().get(0).needsInit);
+		t.advanceTo(112L);
+		assertTrue(!t.pendingEvents());
+		assertEquals(1, t.size());
+		assertTrue(t.sims().get(0).needsInit);
+		assertEquals(1, t.sims().get(0).toolUses);
+	}
 }

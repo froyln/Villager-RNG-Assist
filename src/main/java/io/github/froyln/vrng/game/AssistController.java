@@ -76,6 +76,8 @@ public final class AssistController {
 	private boolean guiWasOpen;
 	private boolean tradeUnlockedReset;
 	private int lastKnownResetTimer;
+	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
+	private boolean tradePending;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -259,6 +261,7 @@ public final class AssistController {
 		guiWasOpen = false;
 		tradeUnlockedReset = false;
 		lastKnownResetTimer = 0;
+		tradePending = false;
 	}
 
 	public void tick(Minecraft mc) {
@@ -631,7 +634,8 @@ public final class AssistController {
 		}
 		VillagerScreen vs = (VillagerScreen) mc.screen;
 		int page = Math.max(0, Math.min(vs.currentPage, Math.max(0, offerUses.length - 1)));
-		if (page < offerUses.length) {
+		// Not while a trade is pending: the simulators count that use themselves when they replay it.
+		if (!tradePending && page < offerUses.length) {
 			int u = offerUses[page];
 			int m = offerMaxUses[page];
 			// Keep simulator hypotheses synced with whichever trade page the player is about to use!
@@ -656,9 +660,9 @@ public final class AssistController {
 			}
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
-		boolean tradeHeard = feedTrackerSounds(fresh, true);
-		if (tradeHeard && page < offerUses.length) {
-			offerUses[page]++;
+		if (feedTrackerSounds(fresh, true)) {
+			tradePending = true;
+			if (page < offerUses.length) offerUses[page]++;
 		}
 		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
@@ -668,7 +672,8 @@ public final class AssistController {
 			phase = Phase.IDLE;
 			return;
 		}
-		if (tradeHeard) {
+		if (tradePending && !tracker.pendingEvents()) {
+			tradePending = false;
 			boolean anyNeedsInit = false;
 			int remReset = 40;
 			for (Simulator s : tracker.sims()) {
