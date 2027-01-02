@@ -249,6 +249,7 @@ public final class AssistController {
 
 	private void cancelJobs() {
 		cancelled.set(true);
+		if (crackJob != null) crackJob.cancel(true);
 		crackJob = null;
 		catchupJob = null;
 		planJob = null;
@@ -406,6 +407,10 @@ public final class AssistController {
 			if (guiWasOpen) {
 				guiWasOpen = false;
 				if (tracker == null) {
+					// A seed from before the close is useless: the villager behaves differently since.
+					cancelJobs();
+					cracking = false;
+					tradePending = false;
 					crackTicks.clear();
 					crackPitches.clear();
 					bufferedSounds.clear();
