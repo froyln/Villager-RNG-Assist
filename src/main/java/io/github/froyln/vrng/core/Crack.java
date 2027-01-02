@@ -28,6 +28,26 @@ public final class Crack {
 		return s;
 	}
 
+	/** {@link #spreadOrigin} returns hypotheses this many ticks after the given ones. */
+	public static final long ORIGIN_SPAN = 2L;
+
+	/**
+	 * The label of the last cracked click can be a tick off like any other. Hypotheses that start a
+	 * tick off fit most later sounds within their tolerance and could win with a wrong clock, so
+	 * every start is tried. No sound can fall into the skipped ticks.
+	 */
+	public static List<Simulator> spreadOrigin(List<Simulator> hyps) {
+		List<Simulator> out = new ArrayList<>(hyps.size() * 3);
+		for (Simulator h : hyps) {
+			for (int ticks = 1; ticks <= 3; ticks++) {
+				Simulator s = h.copy();
+				for (int i = 0; i < ticks; i++) s.tick();
+				out.add(s);
+			}
+		}
+		return out;
+	}
+
 	/**
 	 * Expands seeds into full simulator hypotheses (sound timer, AI tick phase, look task
 	 * timer and random tick divider are unknown). The GUI must be open (trading).

@@ -79,6 +79,7 @@ public final class Tracker {
 	/**
 	 * Hypotheses this many ticks worse than the best are dropped. A hypothesis running one tick
 	 * off fits every sound within its tolerance, so only its accumulated distance gives it away.
+	 * Noisy server labels also push the true one behind for a while, so it gets more room there.
 	 */
 	private final int maxExtraOff;
 
@@ -99,7 +100,7 @@ public final class Tracker {
 	public Tracker(List<Simulator> initial, long now, int ambientTol, int firstAmbientIdx) {
 		this.now = now;
 		this.ambientTol = ambientTol;
-		this.maxExtraOff = ambientTol + 1;
+		this.maxExtraOff = ambientTol > 1 ? 5 : 2;
 		for (Simulator s : initial) {
 			s.now = now;
 			hyps.add(new Hyp(s, new BitSet(), firstAmbientIdx, 0));
@@ -190,7 +191,7 @@ public final class Tracker {
 				if (update(b, t)) next.add(b);
 			}
 		}
-		hyps = (!here.isEmpty() || t % 20 == 0) ? compact(next) : next;
+		hyps = (!here.isEmpty() || t % 100 == 0) ? compact(next) : next;
 		now = t + 1;
 	}
 

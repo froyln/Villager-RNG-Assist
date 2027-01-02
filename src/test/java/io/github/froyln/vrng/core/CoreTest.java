@@ -619,4 +619,28 @@ public class CoreTest {
 			}
 		}
 	}
+
+	@Test
+	public void wrongLabelOfTheLastCrackedClickStillLocksRight() {
+		java.util.Random r = new java.util.Random(12L);
+		for (int run = 0; run < 6; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			truth.now = 500L;
+			truth.click();
+			long label = 500L + (run % 2 == 0 ? 1L : -1L);
+			java.util.List<Simulator> start = Crack.spreadOrigin(Crack.hypotheses(
+					java.util.Collections.singleton(truth.seed), label, new Simulator(0L, -80, 0, true, 40, 70)));
+			Tracker t = new Tracker(start, label + Crack.ORIGIN_SPAN, 2, 0);
+			for (int click = 0; click < 40 && !(t.unique() && !t.pendingEvents()); click++) {
+				for (int i = 28 + r.nextInt(15); i > 0; i--) hear(truth, t);
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				for (int i = 0; i < 8; i++) hear(truth, t);
+				t.advanceTo(at + 3L);
+			}
+			assertTrue("run " + run, t.unique());
+			t.advanceTo(truth.now);
+			assertEquals("run " + run, truth.seed, t.sims().get(0).seed);
+		}
+	}
 }

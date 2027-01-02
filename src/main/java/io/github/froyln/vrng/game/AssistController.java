@@ -656,12 +656,12 @@ public final class AssistController {
 		}
 		final long origin = ticks[ticks.length - 1];
 		final Simulator ctx = buildContext(mc, origin);
-		crackedOriginTick = origin;
+		crackedOriginTick = origin + Crack.ORIGIN_SPAN;
 		unspreadTimerError = tradeUnlockedReset ? resetTimerError : 0;
 		crackJob = worker.submit(() -> {
 			Set<Long> seeds = Crack.seeds(ticks, pitches);
 			if (seeds == null || seeds.isEmpty()) return null;
-			return Crack.hypotheses(seeds, origin, ctx);
+			return Crack.spreadOrigin(Crack.hypotheses(seeds, origin, ctx));
 		});
 	}
 
@@ -695,7 +695,7 @@ public final class AssistController {
 		final long origin = crackedOriginTick;
 		final long safeTick = safeTick();
 		final int tol = GameClock.remote ? 2 : 1;
-		// Run initial catch-up off the render thread so 28k hypotheses never stutter the client.
+		// Run initial catch-up off the render thread so 87k hypotheses never stutter the client.
 		catchupJob = worker.submit(() -> {
 			Tracker t = new Tracker(initialHyps, origin, tol, 0);
 			feedSoundsInto(t, toReplay);
