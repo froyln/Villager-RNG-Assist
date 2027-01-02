@@ -80,6 +80,8 @@ public final class AssistController {
 	private boolean tradePending;
 	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
 	private boolean replan;
+	/** Tick at which the GUI was reopened during the reset countdown, or -1. */
+	private long reopenTick;
 	/** Aimed send time of the close packet, or 0 when the client tick phase is unknown. */
 	private long aimSendNs;
 
@@ -1009,6 +1011,7 @@ public final class AssistController {
 		phase = Phase.POST_CLOSE;
 		closeHit = hit;
 		actualCloseTick = closeTick;
+		reopenTick = -1L;
 		missDeltaTicks = delta;
 
 		// Record CLOSE in tracker so if they reopen we know the remaining resetTimer!
@@ -1060,16 +1063,24 @@ public final class AssistController {
 		// Did the player reopen the trade GUI before the 40-tick reset finished?
 		// - On a MISS: intentional save! Pause reset and re-plan a new window.
 		// - On a HIT: accidental early reopen! Pause reset and re-plan so the level isn't wasted.
-		if (mc.screen instanceof VillagerScreen && nowTick < generateTargetTick - 1L
-				&& tracker != null && tracker.size() > 0) {
-			long reopenTick = GameClock.lastClientInteractEstTick >= actualCloseTick
+		if (reopenTick < 0L && mc.screen instanceof VillagerScreen) {
+			long at = GameClock.lastClientInteractEstTick >= actualCloseTick
 					? GameClock.lastClientInteractEstTick
 					: nowTick;
-			long[] openCands = new long[]{reopenTick - 1L, reopenTick, reopenTick + 1L};
-			tracker.addEvent(Tracker.OPEN, openCands, Float.NaN);
-			// Advance past reopenTick + 1 so all three candidate OPEN branches resolve.
-			tracker.advanceTo(reopenTick + 2L);
-
+			if (at <= generateTargetTick) {
+				reopenTick = at;
+				if (tracker != null) tracker.addEvent(Tracker.OPEN, new long[]{at - 1L, at, at + 1L}, Float.NaN);
+			}
+		}
+		if (reopenTick >= 0L && (tracker == null || tracker.size() == 0)) {
+			// The villager did something unpredictable while closed, but the reset is paused all the same.
+			lastKnownResetTimer = (int) Math.max(1L, generateTargetTick - reopenTick);
+			relock(mc, "Reset paused, but the villager moved — click payment item to re-lock!");
+			return;
+		}
+		// Wait until the sounds around the reopen have arrived.
+		if (reopenTick >= 0L && tracker.now() <= reopenTick + 1L) return;
+		if (reopenTick >= 0L) {
 			boolean stillPending = false;
 			int rem = 0;
 			for (Simulator s : tracker.sims()) {
