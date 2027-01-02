@@ -189,11 +189,17 @@ public final class GameClock {
 		}
 	}
 
-	/** Best known round trip in ms: measured, else the tab-list ping, 0 on local connections. */
+	/**
+	 * Best known round trip in ms, 0 on local connections. Clicks leave on client ticks and are
+	 * answered on server ticks, so every measurement contains nearly the same wait of 0..50 ms and
+	 * the minimum does not remove it. The tab-list ping has no such wait and decides within that range.
+	 */
 	public static long rttMs() {
 		if (!remote) return 0L;
-		long measured = measuredRttMs();
-		return measured >= 0L ? measured : tabPingMs;
+		long measured = measuredRttMs(), tab = tabPingMs;
+		if (measured < 0L) return tab;
+		if (tab > 0L && tab >= measured - 50L) return Math.min(tab, measured);
+		return Math.max(0L, measured - 20L); // no usable tab ping: assume the usual wait
 	}
 
 	/**

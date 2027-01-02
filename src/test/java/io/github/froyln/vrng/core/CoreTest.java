@@ -329,7 +329,8 @@ public class CoreTest {
 		long noPing = io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick;
 		// 300 ms of ping is 6 ticks; it must be neither ignored nor capped.
 		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, 2 * s);
-		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 2 * s + 300_000_000L);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 2 * s + 320_000_000L);
+		io.github.froyln.vrng.game.GameClock.tabPingMs = 300L;
 		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
 		assertEquals(noPing + 6L, io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick);
 		io.github.froyln.vrng.game.GameClock.clear();
@@ -565,5 +566,19 @@ public class CoreTest {
 		int[] timers = t.sims().stream().mapToInt(x -> x.resetTimer).sorted().toArray();
 		org.junit.Assert.assertArrayEquals(new int[]{1, 2, 3, 4}, timers);
 		assertTrue(t.unique());
+	}
+
+	@Test
+	public void tabPingRemovesTheTickWaitFromTheMeasuredPing() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		io.github.froyln.vrng.game.GameClock.remote = true;
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, 1_000_000_000L);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 1_120_000_000L);
+		long[][] tabAndRtt = {{80, 80}, {300, 120}, {70, 70}, {10, 100}, {0, 100}};
+		for (long[] c : tabAndRtt) {
+			io.github.froyln.vrng.game.GameClock.tabPingMs = c[0];
+			assertEquals(c[1], io.github.froyln.vrng.game.GameClock.rttMs());
+		}
+		io.github.froyln.vrng.game.GameClock.clear();
 	}
 }
