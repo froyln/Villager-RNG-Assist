@@ -83,6 +83,9 @@ public final class AssistController {
 	private long pausedCloseSeq = -1L;
 	/** A trade sound was fed to the tracker but its candidate ticks are not all simulated yet. */
 	private boolean tradePending;
+	/** What the current plan assumes, and for how many ticks reality has differed. */
+	private Simulator plannedSurroundings;
+	private int surroundingsChangedTicks;
 	/** Offer that the pending trade uses. */
 	private int pendingOffer = -1;
 	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
@@ -830,6 +833,8 @@ public final class AssistController {
 		subDetail = "Keep the GUI open! Looking up to " + config.horizonMinutes + " min ahead.";
 
 		applySurroundings(mc);
+		plannedSurroundings = tracker.sims().get(0).copy();
+		surroundingsChangedTicks = 0;
 		final List<Simulator> snapshot = new ArrayList<>();
 		for (Simulator s : tracker.sims()) snapshot.add(s.copy());
 		// Give the player at least 4 seconds (80 ticks) of prep time before the window.
@@ -869,6 +874,11 @@ public final class AssistController {
 			} else {
 				phase = Phase.COLLECT_SOUNDS; // plans by itself once locked again
 			}
+			return;
+		}
+
+		if (surroundingsChanged()) {
+			startPlanning(mc);
 			return;
 		}
 
@@ -994,6 +1004,12 @@ public final class AssistController {
 			return;
 		}
 
+		if (!cueLocked && remSec > 3.0 && surroundingsChanged()) {
+			chat(mc, "Weather or nearby mobs and players changed — planning again.");
+			startPlanning(mc);
+			return;
+		}
+
 		// Gentle "Get ready!" chime at -5.0s so the player has time to put their finger on Esc.
 		if (config.audioMetronome && !readyChimePlayed && remSec <= 5.0 && remSec > 3.0) {
 			readyChimePlayed = true;
@@ -1061,9 +1077,11 @@ public final class AssistController {
 	}
 
 	private boolean evaluateCloseHit(long closeTick) {
-		if (window != null && window.contains(closeTick)) return true;
-		List<Simulator> sims = tracker != null ? tracker.sims() : null;
-		return sims != null && !sims.isEmpty() && Planner.goodAt(sims, closeTick, objective, initialOffers);
+		// The tracker knows about changes since the plan was made.
+		if (tracker != null && tracker.size() > 0) {
+			return Planner.goodAt(tracker.sims(), closeTick, objective, initialOffers);
+		}
+		return window != null && window.contains(closeTick);
 	}
 
 	private long closeDelta(long closeTick, boolean hit) {
@@ -1309,6 +1327,13 @@ public final class AssistController {
 		ctx.now = originTick;
 		ctx.takeSurroundings(surroundings(mc, originTick));
 		return ctx;
+	}
+
+	/** True once the surroundings have differed from the plan's for a second, not for passers-by. */
+	private boolean surroundingsChanged() {
+		boolean same = tracker.sims().get(0).sameSurroundings(plannedSurroundings);
+		surroundingsChangedTicks = same ? 0 : surroundingsChangedTicks + 1;
+		return surroundingsChangedTicks >= 20;
 	}
 
 	private void applySurroundings(Minecraft mc) {

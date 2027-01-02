@@ -102,6 +102,13 @@ public final class Simulator implements TradeGen.Rng {
 		return s;
 	}
 
+	/** True when the villager would behave the same, apart from the time of day running on. */
+	public boolean sameSurroundings(Simulator o) {
+		return timeStopped == o.timeStopped && hasSkyLight == o.hasSkyLight && raining == o.raining
+				&& thundering == o.thundering && biomeCanRain == o.biomeCanRain
+				&& playerClose3 == o.playerClose3 && otherClose3 == o.otherClose3 && mobNear == o.mobNear;
+	}
+
 	/** Copies what the villager perceives, as opposed to its own state. */
 	public void takeSurroundings(Simulator o) {
 		worldTime = o.worldTime;
