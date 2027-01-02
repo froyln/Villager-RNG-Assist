@@ -1322,6 +1322,7 @@ public final class AssistController {
 		s.timeStopped = GameClock.packetDaylightStopped;
 		s.hasSkyLight = mc.world.dimension.hasSkyLight();
 		s.raining = mc.world.isRaining();
+		s.thundering = mc.world.isThundering();
 		s.biomeCanRain = mc.world.getBiome(new BlockPos(villager.x, villager.y, villager.z)).isRainy();
 		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
 		s.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;

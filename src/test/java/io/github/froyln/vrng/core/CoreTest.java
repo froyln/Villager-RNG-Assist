@@ -537,4 +537,21 @@ public class CoreTest {
 			assertTrue(!s.watchingEntity);
 		}
 	}
+
+	@Test
+	public void thunderstormAtNoonCountsAsNight() {
+		// At night the villager rolls once more per scan, to go indoors.
+		assertEquals(callsAfterClose(true, false), callsAfterClose(false, false));
+		assertTrue(callsAfterClose(true, true) > callsAfterClose(true, false));
+	}
+
+	private static long callsAfterClose(boolean rain, boolean thunder) {
+		Simulator s = new Simulator(5L, -80, 0, false, 0, 110);
+		s.worldTime = 6000L;
+		s.raining = rain;
+		s.thundering = thunder;
+		s.close();
+		s.tick();
+		return s.calls;
+	}
 }

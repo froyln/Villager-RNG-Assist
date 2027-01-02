@@ -54,6 +54,7 @@ public final class Simulator implements TradeGen.Rng {
 	public boolean timeStopped;
 	public boolean hasSkyLight = true;
 	public boolean raining;
+	public boolean thundering;
 	public boolean biomeCanRain = true;
 	/** Player within 3 blocks (WatchClosest2 range). */
 	public boolean playerClose3;
@@ -107,6 +108,7 @@ public final class Simulator implements TradeGen.Rng {
 		timeStopped = o.timeStopped;
 		hasSkyLight = o.hasSkyLight;
 		raining = o.raining;
+		thundering = o.thundering;
 		biomeCanRain = o.biomeCanRain;
 		playerClose3 = o.playerClose3;
 		otherClose3 = o.otherClose3;
@@ -220,6 +222,7 @@ public final class Simulator implements TradeGen.Rng {
 		if (b > 1.0F) b = 1.0F;
 		b = 1.0F - b;
 		if (raining) b *= 1.0F - 5.0F / 16.0F;
+		if (thundering) b *= 1.0F - 5.0F / 16.0F;
 		int sub = (int) ((1.0F - b) * 11.0F);
 		return sub < 4;
 	}
