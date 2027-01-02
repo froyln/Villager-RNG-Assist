@@ -4,6 +4,7 @@ import io.github.froyln.vrng.VillagerRngAssist;
 import io.github.froyln.vrng.game.GameClock;
 import io.netty.channel.ChannelHandlerContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.Entity;
 import net.minecraft.network.Connection;
 import net.minecraft.network.packet.Packet;
 import net.minecraft.network.packet.c2s.play.CloseInventoryMenuC2SPacket;
@@ -60,7 +61,12 @@ public abstract class ConnectionMixin {
 			InventoryMenuClickSlotC2SPacket p = (InventoryMenuClickSlotC2SPacket) packet;
 			GameClock.onClientSendClick(p.getSlot(), p.getActionId(), now);
 		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
-			GameClock.onClientSendInteract(now);
+			PlayerInteractEntityC2SPacket p = (PlayerInteractEntityC2SPacket) packet;
+			Minecraft mc = Minecraft.getInstance();
+			Entity target = mc.world == null ? null : p.getInteractTarget(mc.world);
+			if (target != null && p.getAction() != PlayerInteractEntityC2SPacket.Action.ATTACK) {
+				GameClock.onClientSendInteract(target.getNetworkId(), now);
+			}
 		}
 	}
 

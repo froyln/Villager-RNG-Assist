@@ -21,8 +21,10 @@ public final class GameClock {
 		public final double x, y, z;
 		public final long arrivalNs;
 		public final long serverTick;
+		/** The villager answered a click on the result slot: a completed trade. */
+		public final boolean trade;
 
-		SoundRecord(String name, float pitch, double x, double y, double z, long arrivalNs, long serverTick) {
+		SoundRecord(String name, float pitch, double x, double y, double z, long arrivalNs, long serverTick, boolean trade) {
 			this.name = name;
 			this.pitch = pitch;
 			this.x = x;
@@ -30,18 +32,16 @@ public final class GameClock {
 			this.z = z;
 			this.arrivalNs = arrivalNs;
 			this.serverTick = serverTick;
+			this.trade = trade;
 		}
 
+		/** Idle sound the villager makes by itself; its name depends on whether it has a customer. */
 		public boolean isAmbient() {
-			return name.endsWith(".ambient");
-		}
-
-		public boolean isYes() {
-			return name.endsWith(".yes");
+			return name.endsWith(".ambient") || name.endsWith(".trading");
 		}
 
 		public boolean isTradeOrClick() {
-			return name.endsWith(".yes") || name.endsWith(".no") || name.endsWith(".trading");
+			return name.endsWith(".yes") || name.endsWith(".no");
 		}
 	}
 
@@ -50,6 +50,8 @@ public final class GameClock {
 	/** Latest time-of-day received in WorldTimeS2CPacket (negative means daylight cycle is stopped). */
 	public static volatile long packetTimeOfDay = -1L;
 	public static volatile boolean packetDaylightStopped;
+	/** Server tick of {@link #packetTimeOfDay}, which is up to a second old. */
+	public static volatile long packetTimeTick;
 
 	/** Client-side send timestamps for close & interact packets. */
 	public static volatile long lastClientCloseNs = 0L;
@@ -58,7 +60,8 @@ public final class GameClock {
 
 	public static volatile long lastClientInteractNs = 0L;
 	public static volatile long lastClientInteractEstTick = -1L;
-	public static volatile long lastClientInteractSeq = 0L;
+	/** Network id of the entity last right-clicked, or -1. */
+	public static volatile int lastInteractEntityId = -1;
 
 	public static volatile int lastClickSlot = -1;
 	public static volatile long lastClickNs = 0L;
@@ -76,6 +79,9 @@ public final class GameClock {
 	private static int rttCount;
 	private static int rttCursor;
 
+	/** Tab-list ping, used until a click has been measured. */
+	public static volatile long tabPingMs;
+
 	private static final List<SoundRecord> sounds = new ArrayList<>();
 	private static long soundBaseIndex = 0L;
 
@@ -88,6 +94,7 @@ public final class GameClock {
 			soundBaseIndex = 0L;
 		}
 		remote = false;
+		tabPingMs = 0L;
 		packetTimeOfDay = -1L;
 		packetDaylightStopped = false;
 		RemoteClock.clear();
@@ -96,7 +103,7 @@ public final class GameClock {
 		lastClientCloseSeq = 0L;
 		lastClientInteractNs = 0L;
 		lastClientInteractEstTick = -1L;
-		lastClientInteractSeq = 0L;
+		lastInteractEntityId = -1;
 		lastClickSlot = -1;
 		lastClickNs = 0L;
 		lastResultClickNs = 0L;
@@ -113,8 +120,8 @@ public final class GameClock {
 		remote = !isLocal;
 		packetDaylightStopped = timeOfDay < 0L;
 		packetTimeOfDay = Math.abs(timeOfDay);
-		long centerNs = isLocal ? RemoteClock.LOCAL_CENTER_NS : RemoteClock.REMOTE_CENTER_NS;
-		RemoteClock.anchor(totalWorldTime + 1L, nowNs, centerNs);
+		packetTimeTick = totalWorldTime + 1L;
+		RemoteClock.anchor(totalWorldTime + 1L, nowNs);
 	}
 
 	/** Called on the Netty thread when a villager sound packet arrives on the client. */
@@ -124,14 +131,26 @@ public final class GameClock {
 		if (!(path.endsWith(".ambient") || path.endsWith(".trading")
 				|| path.endsWith(".yes") || path.endsWith(".no"))) return;
 		remote = !isLocal;
-		long tick = serverTickAt(nowNs);
+		long tick = RemoteClock.soundTick(nowNs);
 		synchronized (sounds) {
-			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick));
+			sounds.add(new SoundRecord(path, pitch, x, y, z, nowNs, tick, answersResultClick(path, nowNs)));
 			if (sounds.size() > 4096) {
 				sounds.subList(0, 1024).clear();
 				soundBaseIndex += 1024L;
 			}
 		}
+	}
+
+	/**
+	 * A trade sound follows its result click by at least the round trip. Anything sooner belongs to
+	 * an earlier click, usually the payment that was put in just before.
+	 */
+	private static boolean answersResultClick(String path, long nowNs) {
+		long clicked = lastResultClickNs;
+		if (clicked <= 0L || !path.endsWith(".yes")) return false;
+		long rttNs = Math.max(0L, measuredRttMs()) * 1_000_000L;
+		long delay = nowNs - clicked;
+		return delay >= rttNs - 10_000_000L && delay >= 0L && delay < 600_000_000L + rttNs;
 	}
 
 	/** Called on the Netty thread when InventoryMenuConfirmS2CPacket arrives on the client. */
@@ -148,7 +167,7 @@ public final class GameClock {
 			}
 			if (sent <= 0L) return;
 			long deltaMs = (nowNs - sent) / 1_000_000L;
-			if (deltaMs < 1L || deltaMs > 400L) return;
+			if (deltaMs < 1L || deltaMs > 2000L) return;
 			rttSamplesMs[rttCursor] = deltaMs;
 			rttCursor = (rttCursor + 1) % rttSamplesMs.length;
 			if (rttCount < rttSamplesMs.length) rttCount++;
@@ -166,24 +185,47 @@ public final class GameClock {
 			for (int i = 0; i < rttCount; i++) {
 				if (rttSamplesMs[i] < min) min = rttSamplesMs[i];
 			}
-			return Math.min(250L, min);
+			return min;
 		}
+	}
+
+	/**
+	 * Best known round trip in ms, 0 on local connections. Clicks leave on client ticks and are
+	 * answered on server ticks, so every measurement contains nearly the same wait of 0..50 ms and
+	 * the minimum does not remove it. The tab-list ping has no such wait and decides within that range.
+	 */
+	public static long rttMs() {
+		if (!remote) return 0L;
+		long measured = measuredRttMs(), tab = tabPingMs;
+		if (measured < 0L) return tab;
+		if (tab > 0L && tab >= measured - 50L) return Math.min(tab, measured);
+		return Math.max(0L, measured - 20L); // no usable tab ping: assume the usual wait
+	}
+
+	/**
+	 * Server tick that processes a packet sent at {@code nowNs}. The tick clock runs on packet
+	 * arrival time, so it is one trip behind and the packet needs another: a full round trip.
+	 */
+	private static long processedTick(long nowNs) {
+		long cur = serverTickAt(nowNs + rttMs() * 1_000_000L);
+		return cur > 0 ? cur + 1L : -1L;
 	}
 
 	/** Called when the client sends CloseInventoryMenuC2SPacket. */
 	public static void onClientSendClose(long nowNs) {
 		lastClientCloseNs = nowNs;
-		long cur = serverTickAt(nowNs);
-		lastClientCloseEstTick = cur > 0 ? cur + 1L : -1L;
+		lastClientCloseEstTick = processedTick(nowNs);
 		lastClientCloseSeq++;
 	}
 
-	/** Called when the client sends PlayerInteractEntityC2SPacket. */
-	public static void onClientSendInteract(long nowNs) {
+	/** Called when the client right-clicks an entity. */
+	public static void onClientSendInteract(int entityId, long nowNs) {
+		// Holding the button keeps sending until the GUI shows up, but the first click opens it.
+		if (entityId == lastInteractEntityId && lastClientInteractNs > lastClientCloseNs
+				&& nowNs - lastClientInteractNs < 1_000_000_000L) return;
+		lastInteractEntityId = entityId;
 		lastClientInteractNs = nowNs;
-		long cur = serverTickAt(nowNs);
-		lastClientInteractEstTick = cur > 0 ? cur + 1L : -1L;
-		lastClientInteractSeq++;
+		lastClientInteractEstTick = processedTick(nowNs);
 	}
 
 	/** Called when the client sends InventoryMenuClickSlotC2SPacket. */
@@ -197,6 +239,11 @@ public final class GameClock {
 			pendingSendNs[idx] = nowNs;
 			pendingCursor++;
 		}
+	}
+
+	/** Time of day when server tick {@code tick} starts. */
+	public static long timeOfDayAt(long tick) {
+		return packetDaylightStopped ? packetTimeOfDay : packetTimeOfDay + (tick - packetTimeTick);
 	}
 
 	public static boolean ready() {

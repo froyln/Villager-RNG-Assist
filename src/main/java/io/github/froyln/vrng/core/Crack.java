@@ -1,7 +1,6 @@
 package io.github.froyln.vrng.core;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -23,9 +22,30 @@ public final class Crack {
 	 * @return states right after the last click (before the villager update of its tick)
 	 */
 	public static Set<Long> seeds(long[] ticks, float[] pitches) {
-		Set<Long> s = new LinkedHashSet<>(Cracker.crack(ticks, pitches, 2, 5));
-		if (s.isEmpty()) s.addAll(Cracker.crack(ticks, pitches, 2, 7));
+		Set<Long> s = Cracker.crack(ticks, pitches, 2, 5);
+		// 2..6 extra calls per gap are possible; both tick labels of a gap may be off by one.
+		if (s.isEmpty()) s = Cracker.crack(ticks, pitches, 0, 8);
 		return s;
+	}
+
+	/** {@link #spreadOrigin} returns hypotheses this many ticks after the given ones. */
+	public static final long ORIGIN_SPAN = 2L;
+
+	/**
+	 * The label of the last cracked click can be a tick off like any other. Hypotheses that start a
+	 * tick off fit most later sounds within their tolerance and could win with a wrong clock, so
+	 * every start is tried. No sound can fall into the skipped ticks.
+	 */
+	public static List<Simulator> spreadOrigin(List<Simulator> hyps) {
+		List<Simulator> out = new ArrayList<>(hyps.size() * 3);
+		for (Simulator h : hyps) {
+			for (int ticks = 1; ticks <= 3; ticks++) {
+				Simulator s = h.copy();
+				for (int i = 0; i < ticks; i++) s.tick();
+				out.add(s);
+			}
+		}
+		return out;
 	}
 
 	/**

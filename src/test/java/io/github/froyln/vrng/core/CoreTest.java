@@ -162,9 +162,9 @@ public class CoreTest {
 	public void remoteClockLocksOn20TickPeriodicUpdates() {
 		RemoteClock.clear();
 		assertTrue(!RemoteClock.ready());
-		RemoteClock.anchor(1001L, 1_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		RemoteClock.anchor(1001L, 1_000_000_000L);
 		assertTrue(!RemoteClock.ready());
-		RemoteClock.anchor(1021L, 2_000_000_000L, RemoteClock.LOCAL_CENTER_NS);
+		RemoteClock.anchor(1021L, 2_000_000_000L);
 		assertTrue(RemoteClock.ready());
 		assertEquals(1021L, RemoteClock.tickNow(2_000_000_000L));
 		assertEquals(1022L, RemoteClock.tickNow(2_050_000_000L));
@@ -298,5 +298,349 @@ public class CoreTest {
 		assertEquals(99, tail.size());
 		assertEquals(4200L, next[0]);
 		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void tradeIsOnlyDecidedOnceAllCandidateTicksAreSimulated() {
+		Simulator truth = new Simulator(4242424242L, -80, 0, true, 40, 70);
+		truth.now = 100L;
+		Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+		for (int i = 0; i < 10; i++) truth.tick();
+		t.addEvent(Tracker.TRADE, new long[]{109L, 110L, 111L}, truth.trade());
+		// The client hears the sound during tick 110 but may only simulate older ticks.
+		t.advanceTo(109L);
+		assertTrue(t.pendingEvents());
+		assertTrue(!t.sims().get(0).needsInit);
+		t.advanceTo(112L);
+		assertTrue(!t.pendingEvents());
+		assertEquals(1, t.size());
+		assertTrue(t.sims().get(0).needsInit);
+		assertEquals(1, t.sims().get(0).toolUses);
+	}
+
+	@Test
+	public void closeTickIncludesTheRoundTrip() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long s = 1_000_000_000L;
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1000L, 0L, false, s);
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1020L, 20L, false, 2 * s);
+		long send = 2 * s + 60_000_000L;
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
+		long noPing = io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick;
+		// 300 ms of ping is 6 ticks; it must be neither ignored nor capped.
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 2 * s + 320_000_000L);
+		io.github.froyln.vrng.game.GameClock.tabPingMs = 300L;
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(send);
+		assertEquals(noPing + 6L, io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void clickSoundsSurviveJitterAroundTheTickStart() {
+		RemoteClock.clear();
+		RemoteClock.anchor(1001L, 1_000_000_000L);
+		RemoteClock.anchor(1021L, 2_000_000_000L);
+		for (long jitterMs = -15L; jitterMs <= 25L; jitterMs += 5L) {
+			assertEquals(1025L, RemoteClock.soundTick(2_200_000_000L + jitterMs * 1_000_000L));
+		}
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void oneLateTimePacketDoesNotMoveTheClock() {
+		RemoteClock.clear();
+		long s = 1_000_000_000L, late = 120_000_000L;
+		RemoteClock.anchor(1000L, s);
+		RemoteClock.anchor(1020L, 2 * s);
+		long before = RemoteClock.startOf(1100L);
+		RemoteClock.anchor(1040L, 3 * s + late);
+		assertEquals(before, RemoteClock.startOf(1100L));
+		// Late again: the server really lost time.
+		RemoteClock.anchor(1060L, 4 * s + late);
+		assertEquals(before + late, RemoteClock.startOf(1100L));
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void cracksWithEveryTickLabelOffByOne() {
+		java.util.Random r = new java.util.Random(5);
+		for (int run = 0; run < 20; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			long[] ticks = new long[Crack.CRACK_SOUNDS];
+			float[] pitches = new float[Crack.CRACK_SOUNDS];
+			for (int i = 0; i < ticks.length; i++) {
+				int gap = 25 + r.nextInt(25);
+				for (int k = 0; k < gap; k++) truth.tick();
+				ticks[i] = truth.now + r.nextInt(3) - 1;
+				pitches[i] = truth.click();
+			}
+			assertTrue("run " + run, Crack.seeds(ticks, pitches).contains(truth.seed));
+		}
+	}
+
+	@Test
+	public void locksAgainAfterCloseAndReopenWithUncertainTicks() {
+		java.util.Random r = new java.util.Random(7);
+		int runs = 0;
+		for (int run = 0; run < 60; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 30, 60);
+			truth.now = 100L;
+			truth.needsInit = true;
+			truth.resetTimer = 40;
+			Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+			t.addEvent(Tracker.CLOSE, new long[]{109L, 110L, 111L}, Float.NaN);
+			t.addEvent(Tracker.OPEN, new long[]{124L, 125L, 126L}, Float.NaN);
+			while (truth.now < 110L) truth.tick();
+			truth.close();
+			while (truth.now < 125L) truth.tick();
+			truth.open();
+			if (truth.lost) continue; // started walking: not a tracker matter
+			for (int c = 0; c < 6; c++) {
+				for (int k = 0; k < 30; k++) truth.tick();
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				t.advanceTo(at + 2L);
+			}
+			runs++;
+			assertTrue("run " + run, t.unique());
+			assertTrue(t.sims().stream().anyMatch(s -> s.resetTimer == truth.resetTimer));
+		}
+		assertTrue(runs > 30);
+	}
+
+	@Test
+	public void paymentSoundIsNotMistakenForTheTradeOnSlowServers() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long ms = 1_000_000L, t0 = 1_000L * ms;
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, t0);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, t0 + 200 * ms);
+		// Result clicked 150 ms after paying: the payment's sound arrives after that click.
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(2, (short) 2, t0 + 150 * ms);
+		io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager.yes", 1f, 0, 0, 0, false, t0 + 210 * ms);
+		io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager.yes", 1f, 0, 0, 0, false, t0 + 360 * ms);
+		java.util.List<io.github.froyln.vrng.game.GameClock.SoundRecord> heard =
+				io.github.froyln.vrng.game.GameClock.soundsSince(0L, new long[1]);
+		assertTrue(!heard.get(0).trade);
+		assertTrue(heard.get(1).trade);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void heldRightClickKeepsTheFirstReopenTick() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		long s = 1_000_000_000L;
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1000L, 0L, true, s);
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(1020L, 20L, true, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s);
+		io.github.froyln.vrng.game.GameClock.onClientSendClose(2 * s + 100_000_000L);
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s + 500_000_000L);
+		long first = io.github.froyln.vrng.game.GameClock.lastClientInteractEstTick;
+		io.github.froyln.vrng.game.GameClock.onClientSendInteract(7, 2 * s + 700_000_000L);
+		assertEquals(first, io.github.froyln.vrng.game.GameClock.lastClientInteractEstTick);
+		assertEquals(io.github.froyln.vrng.game.GameClock.lastClientCloseEstTick + 8L, first);
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void timeOfDayFollowsTheTickOfItsPacket() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(5000L, 12000L, true, 1_000_000_000L);
+		assertEquals(12019L, io.github.froyln.vrng.game.GameClock.timeOfDayAt(5020L));
+		io.github.froyln.vrng.game.GameClock.onWorldTimePacket(5020L, -12000L, true, 2_000_000_000L);
+		assertEquals(12000L, io.github.froyln.vrng.game.GameClock.timeOfDayAt(5050L));
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void locksWithTickToleranceWhenFollowingTheClickHint() {
+		java.util.Random r = new java.util.Random(3);
+		for (int run = 0; run < 3; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			truth.now = 500L;
+			Simulator ctx = new Simulator(0L, -80, 0, true, 40, 70);
+			Tracker t = new Tracker(Crack.hypotheses(java.util.Collections.singleton(truth.seed), 500L, ctx), 500L, 1, 0);
+			int clicks = 0;
+			while (!t.unique() && t.size() > 0 && clicks < 25) {
+				long next = Math.max(truth.now + 22L, t.optimalClickTick(truth.now + 22L, 80));
+				while (truth.now < next) hear(truth, t);
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				for (int i = 0; i < 6; i++) hear(truth, t);
+				t.advanceTo(at + 2L);
+				clicks++;
+			}
+			assertTrue("run " + run + " after " + clicks + " clicks", t.unique());
+			while (truth.now > t.now()) t.advanceTo(truth.now);
+			assertEquals(truth.seed, t.sims().get(0).seed);
+		}
+	}
+
+	private static void hear(Simulator truth, Tracker t) {
+		long at = truth.now;
+		float ambient = truth.tick();
+		if (!Float.isNaN(ambient)) t.addAmbient(at, ambient);
+	}
+
+	@Test
+	public void idleSoundWhileTradingIsNotAClick() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		for (String n : new String[]{"trading", "ambient", "yes", "no"}) {
+			io.github.froyln.vrng.game.GameClock.onSoundPacket("entity.villager." + n, 1f, 0, 0, 0, true, 1L);
+		}
+		java.util.List<io.github.froyln.vrng.game.GameClock.SoundRecord> s =
+				io.github.froyln.vrng.game.GameClock.soundsSince(0L, new long[1]);
+		for (int i = 0; i < 4; i++) {
+			assertEquals(i < 2, s.get(i).isAmbient());
+			assertEquals(i >= 2, s.get(i).isTradeOrClick());
+		}
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void lateResultClickMakesASlotSoundBeforeTheTrade() {
+		Simulator truth = new Simulator(31337L, -80, 0, true, 40, 70);
+		truth.now = 100L;
+		Tracker t = new Tracker(java.util.Collections.singletonList(truth.copy()), 100L, 1, 0);
+		for (int i = 0; i < 40; i++) truth.tick();
+		long at = truth.now;
+		// Vanilla order, checked against the real TradeResultSlot: slot update, then trade.
+		t.addEvent(Tracker.TRADE, new long[]{at - 1L, at, at + 1L}, truth.click());
+		t.addEvent(Tracker.TRADE, new long[]{at - 1L, at, at + 1L}, truth.trade());
+		t.advanceTo(at + 2L);
+		assertEquals(1, t.size());
+		assertEquals(1, t.sims().get(0).toolUses);
+		while (truth.now < t.now()) truth.tick();
+		assertEquals(truth.seed, t.sims().get(0).seed);
+	}
+
+	@Test
+	public void calibrationConvergesInsteadOfDrifting() {
+		TimingCalibration c = new TimingCalibration();
+		double landed = 0.0;
+		for (int i = 0; i < 40; i++) {
+			// Player is always 30 ms late against the cue, which plays biasMs early.
+			landed = 30.0 - c.biasMs();
+			c.recordResidualMs(landed);
+		}
+		assertEquals(0.0, landed, 1e-6);
+		c.setManualOffsetMs(10.0);
+		for (int i = 0; i < 40; i++) c.recordResidualMs(30.0 - c.biasMs());
+		assertEquals("manual offset must keep its effect", 40.0, c.biasMs(), 1e-6);
+	}
+
+	@Test
+	public void loneVillagerNeverStartsWatchingAMob() {
+		Simulator s = new Simulator(99L, -80, 0, false, 0, 60);
+		s.mobNear = false;
+		for (int i = 0; i < 20000; i++) {
+			s.tick();
+			assertTrue(!s.watchingEntity);
+		}
+	}
+
+	@Test
+	public void thunderstormAtNoonCountsAsNight() {
+		// At night the villager rolls once more per scan, to go indoors.
+		assertEquals(callsAfterClose(true, false), callsAfterClose(false, false));
+		assertTrue(callsAfterClose(true, true) > callsAfterClose(true, false));
+	}
+
+	private static long callsAfterClose(boolean rain, boolean thunder) {
+		Simulator s = new Simulator(5L, -80, 0, false, 0, 110);
+		s.worldTime = 6000L;
+		s.raining = rain;
+		s.thundering = thunder;
+		s.close();
+		s.tick();
+		return s.calls;
+	}
+
+	@Test
+	public void uncertainResetTimersAreAllKept() {
+		Simulator s = new Simulator(1L, -80, 0, true, 40, 70);
+		s.needsInit = true;
+		s.resetTimer = 2;
+		Tracker t = new Tracker(java.util.Collections.singletonList(s), 0L, 1, 0);
+		t.spreadResetTimers(2);
+		int[] timers = t.sims().stream().mapToInt(x -> x.resetTimer).sorted().toArray();
+		org.junit.Assert.assertArrayEquals(new int[]{1, 2, 3, 4}, timers);
+		assertTrue(t.unique());
+	}
+
+	@Test
+	public void tabPingRemovesTheTickWaitFromTheMeasuredPing() {
+		io.github.froyln.vrng.game.GameClock.clear();
+		io.github.froyln.vrng.game.GameClock.remote = true;
+		io.github.froyln.vrng.game.GameClock.onClientSendClick(0, (short) 1, 1_000_000_000L);
+		io.github.froyln.vrng.game.GameClock.onMenuConfirmPacket((short) 1, false, 1_120_000_000L);
+		long[][] tabAndRtt = {{80, 80}, {300, 120}, {70, 70}, {10, 100}, {0, 100}};
+		for (long[] c : tabAndRtt) {
+			io.github.froyln.vrng.game.GameClock.tabPingMs = c[0];
+			assertEquals(c[1], io.github.froyln.vrng.game.GameClock.rttMs());
+		}
+		io.github.froyln.vrng.game.GameClock.clear();
+	}
+
+	@Test
+	public void clockFollowsASlowServer() {
+		RemoteClock.clear();
+		long arrival = 0L;
+		for (int i = 0; i < 15; i++) {
+			arrival = i * 20L * 1_000_000_000L / 19L; // steady 19 TPS
+			RemoteClock.anchor(1000L + 20L * i, arrival);
+		}
+		assertEquals(1280L, RemoteClock.soundTick(arrival));
+		assertEquals(0L, (arrival - RemoteClock.startOf(1280L)) / 10_000_000L);
+		assertEquals(19.0, RemoteClock.tps(), 0.05);
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void pauseMovesTheClockAtOnce() {
+		RemoteClock.clear();
+		long s = 1_000_000_000L;
+		for (int i = 0; i < 3; i++) RemoteClock.anchor(1000L + 20L * i, i * s);
+		RemoteClock.anchor(1060L, 33 * s); // 30 s pause
+		assertEquals(1060L, RemoteClock.soundTick(33 * s));
+		assertEquals(20.0, RemoteClock.tps(), 1e-9);
+		RemoteClock.clear();
+	}
+
+	@Test
+	public void brokenToolTargetsAreRejectedWhenParsed() {
+		Targets.parse("tool:278:15:32:3:34:3");
+		for (String bad : new String[]{"tool:278:15:abc:3", "tool:278:15:32"}) {
+			try {
+				Targets.parse(bad);
+				org.junit.Assert.fail(bad);
+			} catch (IllegalArgumentException expected) {
+				// good
+			}
+		}
+	}
+
+	@Test
+	public void wrongLabelOfTheLastCrackedClickStillLocksRight() {
+		java.util.Random r = new java.util.Random(12L);
+		for (int run = 0; run < 6; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			truth.now = 500L;
+			truth.click();
+			long label = 500L + (run % 2 == 0 ? 1L : -1L);
+			java.util.List<Simulator> start = Crack.spreadOrigin(Crack.hypotheses(
+					java.util.Collections.singleton(truth.seed), label, new Simulator(0L, -80, 0, true, 40, 70)));
+			Tracker t = new Tracker(start, label + Crack.ORIGIN_SPAN, 2, 0);
+			for (int click = 0; click < 40 && !(t.unique() && !t.pendingEvents()); click++) {
+				for (int i = 28 + r.nextInt(15); i > 0; i--) hear(truth, t);
+				long at = truth.now;
+				t.addEvent(Tracker.CLICK, new long[]{at - 1L, at, at + 1L}, truth.click());
+				for (int i = 0; i < 8; i++) hear(truth, t);
+				t.advanceTo(at + 3L);
+			}
+			assertTrue("run " + run, t.unique());
+			t.advanceTo(truth.now);
+			assertEquals("run " + run, truth.seed, t.sims().get(0).seed);
+		}
 	}
 }

@@ -22,9 +22,9 @@ public final class TimingCalibration {
 		if (count < MAX_SAMPLES) count++;
 	}
 
-	/** Records how far a real close packet left from the aimed client tick (0 on target). */
+	/** Records how far a real close was from the aimed moment (0 on target), which biasMs() had shifted. */
 	public synchronized void recordResidualMs(double residualMs) {
-		recordErrorMs(autoBiasMs() + residualMs);
+		recordErrorMs(biasMs() + residualMs);
 	}
 
 	public synchronized double autoBiasMs() {

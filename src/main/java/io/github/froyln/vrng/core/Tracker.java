@@ -61,17 +61,27 @@ public final class Tracker {
 		final BitSet applied;
 		/** Number of observed ambient sounds this hypothesis has explained. */
 		int ambientIdx;
+		/** Total distance in ticks between the applied events and their most likely ticks. */
+		int offBy;
 
-		Hyp(Simulator sim, BitSet applied, int ambientIdx) {
+		Hyp(Simulator sim, BitSet applied, int ambientIdx, int offBy) {
 			this.sim = sim;
 			this.applied = applied;
 			this.ambientIdx = ambientIdx;
+			this.offBy = offBy;
 		}
 
 		Hyp copy() {
-			return new Hyp(sim.copy(), (BitSet) applied.clone(), ambientIdx);
+			return new Hyp(sim.copy(), (BitSet) applied.clone(), ambientIdx, offBy);
 		}
 	}
+
+	/**
+	 * Hypotheses this many ticks worse than the best are dropped. A hypothesis running one tick
+	 * off fits every sound within its tolerance, so only its accumulated distance gives it away.
+	 * Noisy server labels also push the true one behind for a while, so it gets more room there.
+	 */
+	private final int maxExtraOff;
 
 	private final List<Event> events = new ArrayList<>();
 	private final List<Ambient> ambients = new ArrayList<>();
@@ -90,9 +100,10 @@ public final class Tracker {
 	public Tracker(List<Simulator> initial, long now, int ambientTol, int firstAmbientIdx) {
 		this.now = now;
 		this.ambientTol = ambientTol;
+		this.maxExtraOff = ambientTol > 1 ? 5 : 2;
 		for (Simulator s : initial) {
 			s.now = now;
-			hyps.add(new Hyp(s, new BitSet(), firstAmbientIdx));
+			hyps.add(new Hyp(s, new BitSet(), firstAmbientIdx, 0));
 		}
 	}
 
@@ -125,11 +136,14 @@ public final class Tracker {
 		return e;
 	}
 
-	/** True when all hypotheses agree on the future (same RNG-relevant state). */
+	/**
+	 * True when no further sound can narrow the hypotheses: they share the RNG state and differ
+	 * at most in the paused reset timer. {@link Planner} handles the remaining timers.
+	 */
 	public boolean unique() {
 		if (hyps.isEmpty()) return false;
-		String k = hyps.get(0).sim.key();
-		for (Hyp h : hyps) if (!h.sim.key().equals(k)) return false;
+		String k = hyps.get(0).sim.rngKey();
+		for (Hyp h : hyps) if (!h.sim.rngKey().equals(k)) return false;
 		return true;
 	}
 
@@ -167,6 +181,7 @@ public final class Tracker {
 					if (!lastChance) nb.add(b.copy()); // branch where the event happens later
 					if (apply(b, e)) {
 						b.applied.set(e.id);
+						b.offBy += (int) Math.abs(t - e.ticks[e.ticks.length / 2]);
 						nb.add(b);
 					}
 				}
@@ -176,7 +191,7 @@ public final class Tracker {
 				if (update(b, t)) next.add(b);
 			}
 		}
-		hyps = (!here.isEmpty() || t % 20 == 0) ? compact(next) : next;
+		hyps = (!here.isEmpty() || t % 100 == 0) ? compact(next) : next;
 		now = t + 1;
 	}
 
@@ -192,7 +207,9 @@ public final class Tracker {
 				return !Float.isNaN(p) && same(p, e.pitch) && !s.lost;
 			}
 			case TRADE: {
-				float p = s.trade();
+				// Emptying the result slot re-checks the offer first, which sounds like a click when
+				// the villager has been quiet long enough. The trade itself then follows at once.
+				float p = s.ls > -60 ? s.click() : s.trade();
 				return same(p, e.pitch) && !s.lost;
 			}
 			case CLOSE:
@@ -224,15 +241,36 @@ public final class Tracker {
 
 	private List<Hyp> compact(List<Hyp> list) {
 		LinkedHashMap<String, Hyp> map = new LinkedHashMap<>();
+		int best = Integer.MAX_VALUE;
 		for (Hyp h : list) {
-			map.putIfAbsent(h.sim.key() + "|" + h.applied + "|" + h.ambientIdx, h);
+			map.merge(h.sim.key() + "|" + h.applied + "|" + h.ambientIdx, h, (a, b) -> b.offBy < a.offBy ? b : a);
+			// Hypotheses still waiting for an event would look better than they are.
+			if (h.applied.cardinality() == events.size()) best = Math.min(best, h.offBy);
 		}
 		List<Hyp> out = new ArrayList<>(map.values());
+		if (best != Integer.MAX_VALUE) {
+			final int limit = best + maxExtraOff;
+			out.removeIf(h -> h.offBy >= limit);
+		}
 		if (out.size() > maxHyps) {
 			truncated = true;
 			out = new ArrayList<>(out.subList(0, maxHyps));
 		}
 		return out;
+	}
+
+	/** Adds hypotheses whose paused reset timer is up to {@code by} ticks off; no sound reveals it. */
+	public void spreadResetTimers(int by) {
+		List<Hyp> out = new ArrayList<>();
+		for (Hyp h : hyps) {
+			for (int d = -by; d <= by; d++) {
+				if (h.sim.resetTimer + d <= 0) continue;
+				Hyp c = h.copy();
+				c.sim.resetTimer += d;
+				out.add(c);
+			}
+		}
+		hyps = compact(out);
 	}
 
 	/** Removes all hypotheses (state lost). */

@@ -1,8 +1,7 @@
 package io.github.froyln.vrng.core;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Set;
 
 /** Recovers a villager's Random state from adult sound pitches. No Minecraft code. */
@@ -15,9 +14,34 @@ public final class Cracker {
      * tickGap+minExtra to tickGap+maxExtra. Returns every possible state after the LAST pitch.
      */
     public static Set<Long> crack(long[] ticks, float[] pitches, int minExtra, int maxExtra) {
+        // Four pitches already pin down the 48-bit state. Following the remaining ones is a plain
+        // replay, so a wide range of extra calls stays cheap.
+        int base = Math.min(4, pitches.length);
         Set<Long> found = new LinkedHashSet<>();
-        search(ticks, pitches, minExtra, maxExtra, new int[pitches.length], 1, found);
+        search(ticks, Arrays.copyOf(pitches, base), minExtra, maxExtra, new int[base], 1, found);
+        for (int i = base; i < pitches.length && !found.isEmpty(); i++) {
+            int gap = (int) (ticks[i] - ticks[i - 1]);
+            Set<Long> next = new LinkedHashSet<>();
+            for (long end : found) follow(end, gap + minExtra, gap + maxExtra, pitches[i], next);
+            found = next;
+        }
         return found;
+    }
+
+    /** Adds the states after {@code pitch} when it lies from..to calls after the previous pitch. */
+    private static void follow(long end, int from, int to, float pitch, Set<Long> out) {
+        long s = end; // state after the second nextFloat of the previous pitch: call 1
+        for (int call = 2; call <= to; call++) {
+            s = (s * M + C) & MASK48;
+            long next = (s * M + C) & MASK48;
+            if (call >= from && pitch(s, next) == pitch) out.add(next);
+        }
+    }
+
+    private static float pitch(long first, long second) {
+        float x = (int) (first >>> 24) / (float) (1 << 24);
+        float y = (int) (second >>> 24) / (float) (1 << 24);
+        return (x - y) * 0.2F + 1.0F;
     }
 
     private static void search(long[] ticks, float[] p, int min, int max, int[] at, int i, Set<Long> found) {
@@ -69,9 +93,7 @@ public final class Cracker {
         for (int i = 0; i < p.length; i++) {
             for (; pos < at[i]; pos++) s = (s * M + C) & MASK48;
             long next = (s * M + C) & MASK48;
-            float x = (int) (s >>> 24) / (float) (1 << 24);
-            float y = (int) (next >>> 24) / (float) (1 << 24);
-            if ((x - y) * 0.2F + 1.0F != p[i]) return -1;
+            if (pitch(s, next) != p[i]) return -1;
             if (i == p.length - 1) return next;
         }
         return -1;

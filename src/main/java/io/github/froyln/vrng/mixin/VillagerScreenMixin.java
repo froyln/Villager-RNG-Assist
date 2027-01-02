@@ -23,7 +23,8 @@ public abstract class VillagerScreenMixin extends Screen {
 	@Inject(method = "buttonClicked", at = @At("HEAD"), cancellable = true)
 	private void vrng$onButtonClicked(ButtonWidget button, CallbackInfo ci) {
 		if (button != null && button.id == VRNG_CONFIG_BTN && VillagerRngAssist.config != null) {
-			this.minecraft.openScreen(new TargetScreen(VillagerRngAssist.config));
+			if (VillagerRngAssist.controller.isActive()) VillagerRngAssist.controller.stop(this.minecraft);
+			this.minecraft.openScreen(new TargetScreen(VillagerRngAssist.config, this));
 			ci.cancel();
 		}
 	}
