@@ -360,4 +360,21 @@ public class CoreTest {
 		assertEquals(before + late, RemoteClock.startOf(1100L));
 		RemoteClock.clear();
 	}
+
+	@Test
+	public void cracksWithEveryTickLabelOffByOne() {
+		java.util.Random r = new java.util.Random(5);
+		for (int run = 0; run < 20; run++) {
+			Simulator truth = new Simulator(r.nextLong(), -80, r.nextInt(3), true, 1 + r.nextInt(79), 1 + r.nextInt(119));
+			long[] ticks = new long[Crack.CRACK_SOUNDS];
+			float[] pitches = new float[Crack.CRACK_SOUNDS];
+			for (int i = 0; i < ticks.length; i++) {
+				int gap = 25 + r.nextInt(25);
+				for (int k = 0; k < gap; k++) truth.tick();
+				ticks[i] = truth.now + r.nextInt(3) - 1;
+				pitches[i] = truth.click();
+			}
+			assertTrue("run " + run, Crack.seeds(ticks, pitches).contains(truth.seed));
+		}
+	}
 }

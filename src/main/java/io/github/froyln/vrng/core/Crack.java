@@ -1,7 +1,6 @@
 package io.github.froyln.vrng.core;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -23,8 +22,9 @@ public final class Crack {
 	 * @return states right after the last click (before the villager update of its tick)
 	 */
 	public static Set<Long> seeds(long[] ticks, float[] pitches) {
-		Set<Long> s = new LinkedHashSet<>(Cracker.crack(ticks, pitches, 2, 5));
-		if (s.isEmpty()) s.addAll(Cracker.crack(ticks, pitches, 2, 7));
+		Set<Long> s = Cracker.crack(ticks, pitches, 2, 5);
+		// 2..6 extra calls per gap are possible; both tick labels of a gap may be off by one.
+		if (s.isEmpty()) s = Cracker.crack(ticks, pitches, 0, 8);
 		return s;
 	}
 
