@@ -16,6 +16,7 @@ import net.minecraft.entity.living.LivingEntity;
 import net.minecraft.entity.living.mob.MobEntity;
 import net.minecraft.entity.living.mob.passive.VillagerEntity;
 import net.minecraft.entity.living.player.PlayerEntity;
+import net.minecraft.inventory.menu.TraderMenu;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.LiteralText;
 import net.minecraft.util.math.BlockPos;
@@ -94,6 +95,7 @@ public final class AssistController {
 	private int surroundingsChangedTicks;
 	/** Offer that the pending trade uses. */
 	private int pendingOffer = -1;
+	private int firstPageOffer;
 	/** The player moved the RNG after the plan was made; plan again once the tracker caught up. */
 	private boolean replan;
 	/** Tick at which the GUI was reopened during the reset countdown, or -1. */
@@ -536,7 +538,7 @@ public final class AssistController {
 	private void noteEarlyTrade(Minecraft mc) {
 		if (cracking || catchupJob != null) { // replayed from the buffer
 			tradePending = true;
-			pendingOffer = openPage(mc);
+			pendingOffer = openOffer(mc);
 		}
 		if (adoptClientUses(mc)) {
 			chat(mc, "Next level unlocked already — keep the GUI open and keep clicking to lock the RNG.");
@@ -1293,7 +1295,7 @@ public final class AssistController {
 
 	/** Feeds new sounds to the tracker. True when the player clicked or traded, which moves the RNG. */
 	private boolean feedTrackerSounds(Minecraft mc, List<GameClock.SoundRecord> list) {
-		int page = openPage(mc);
+		int page = openOffer(mc);
 		// Not while a trade is pending: the simulators count that use themselves when they replay it.
 		if (!tradePending && page >= 0) {
 			int uses = offerUses[page], max = offerMaxUses[page], disabled = disabledOffersExcept(page);
@@ -1314,6 +1316,28 @@ public final class AssistController {
 			}
 		}
 		return moved;
+	}
+
+	/**
+	 * Index of the offer a trade would use, or -1. On the first page vanilla accepts the payment of
+	 * any offer, so the page alone does not tell. Taking the result clears the offer before we can
+	 * look, hence the last one seen on this page counts.
+	 */
+	private int openOffer(Minecraft mc) {
+		int page = openPage(mc);
+		if (page != 0) {
+			firstPageOffer = 0;
+			return page;
+		}
+		VillagerScreen vs = (VillagerScreen) mc.screen;
+		TradeOffer paid = ((TraderMenu) vs.menu).getTraderInventory().getOffer();
+		TradeOffers list = vs.getTrader().getOffers(mc.player);
+		if (paid != null && list != null) {
+			for (int i = 0; i < offerUses.length && i < list.size(); i++) {
+				if (list.get(i) == paid) firstPageOffer = i;
+			}
+		}
+		return Math.min(firstPageOffer, offerUses.length - 1);
 	}
 
 	/** Used-up offers, not counting {@code page}, whose uses the simulators track themselves. */
@@ -1349,7 +1373,7 @@ public final class AssistController {
 		ctx.profession = profession;
 		ctx.career = career;
 		ctx.level = level;
-		int page = openPage(mc);
+		int page = openOffer(mc);
 		ctx.disabledOffers = disabledOffersExcept(page);
 		if (page >= 0) {
 			ctx.toolUses = offerUses[page];
