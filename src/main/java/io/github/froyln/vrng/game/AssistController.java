@@ -436,7 +436,7 @@ public final class AssistController {
 				}
 			}
 			feedTrackerSounds(fresh, false);
-			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+			long safeTick = safeTick();
 			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 			if (tracker.size() == 0) {
@@ -579,7 +579,7 @@ public final class AssistController {
 		final List<GameClock.SoundRecord> toReplay = new ArrayList<>(bufferedSounds);
 		bufferedSounds.clear();
 		final long origin = crackedOriginTick;
-		final long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		final long safeTick = safeTick();
 		final int tol = GameClock.remote ? 2 : 1;
 		// Run initial catch-up off the render thread so 28k hypotheses never stutter the client.
 		catchupJob = worker.submit(() -> {
@@ -665,7 +665,7 @@ public final class AssistController {
 			tradePending = true;
 			if (page < offerUses.length) offerUses[page]++;
 		}
-		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
@@ -697,6 +697,14 @@ public final class AssistController {
 						: "Vanilla has a 20% chance on repeat uses; 1st use is 100%.";
 			}
 		}
+	}
+
+	/**
+	 * Ticks before this one can be simulated: their sounds must have arrived, because a predicted
+	 * ambient sound that has not been heard yet kills the hypothesis.
+	 */
+	private static long safeTick() {
+		return GameClock.currentTick() - (GameClock.remote ? 6L : 2L);
 	}
 
 	private int firstUnusedOffer() {
@@ -741,7 +749,7 @@ public final class AssistController {
 		}
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		feedTrackerSounds(fresh, false);
-		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
@@ -839,7 +847,7 @@ public final class AssistController {
 		// Keep tracker synced with any ambient sounds while waiting
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		feedTrackerSounds(fresh, false);
-		long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+		long safeTick = safeTick();
 		if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 
 		if (tracker.size() == 0) {
@@ -1017,7 +1025,7 @@ public final class AssistController {
 		List<GameClock.SoundRecord> fresh = drainNearSounds();
 		if (tracker != null) {
 			feedTrackerSounds(fresh, false);
-			long safeTick = GameClock.currentTick() - (GameClock.remote ? 2L : 1L);
+			long safeTick = safeTick();
 			if (safeTick > tracker.now()) tracker.advanceTo(safeTick);
 		}
 
