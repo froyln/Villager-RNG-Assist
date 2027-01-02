@@ -14,6 +14,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.living.LivingEntity;
 import net.minecraft.entity.living.mob.MobEntity;
 import net.minecraft.entity.living.mob.passive.VillagerEntity;
+import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.LiteralText;
 import net.minecraft.util.math.BlockPos;
@@ -1324,10 +1325,9 @@ public final class AssistController {
 		s.raining = mc.world.isRaining();
 		s.thundering = mc.world.isThundering();
 		s.biomeCanRain = mc.world.getBiome(new BlockPos(villager.x, villager.y, villager.z)).isRainy();
-		double dx = mc.player.x - villager.x, dy = mc.player.y - villager.y, dz = mc.player.z - villager.z;
-		s.playerClose3 = (dx * dx + dy * dy + dz * dz) <= 9.0;
-		s.otherClose3 = hasOtherVillagerNear(mc, villager, 3.0);
-		s.mobNear = !mc.world.getEntitiesOfType(MobEntity.class, villager.getShape().grown(8.0, 3.0, 8.0), e -> e != villager).isEmpty();
+		s.playerClose3 = playerInRange(mc, 3.0);
+		s.otherClose3 = mobInRange(mc, VillagerEntity.class, 3.0);
+		s.mobNear = mobInRange(mc, MobEntity.class, 8.0);
 		return s;
 	}
 
@@ -1381,12 +1381,15 @@ public final class AssistController {
 		return best;
 	}
 
-	private static boolean hasOtherVillagerNear(Minecraft mc, VillagerEntity v, double r) {
-		double rSq = r * r;
-		for (Entity e : mc.world.entities) {
-			if (!(e instanceof VillagerEntity) || e == v) continue;
-			double dx = e.x - v.x, dy = e.y - v.y, dz = e.z - v.z;
-			if (dx * dx + dy * dy + dz * dz <= rSq) return true;
+	/** Vanilla's test for nearby mobs: their box touches the villager's box grown by the range. */
+	private boolean mobInRange(Minecraft mc, Class<? extends MobEntity> type, double range) {
+		return !mc.world.getEntitiesOfType(type, villager.getShape().grown(range, 3.0, range), e -> e != villager).isEmpty();
+	}
+
+	/** Players are tested by distance instead, and any player counts. */
+	private boolean playerInRange(Minecraft mc, double range) {
+		for (PlayerEntity p : mc.world.players) {
+			if (!p.isSpectator() && p.squaredDistanceTo(villager.x, villager.y, villager.z) < range * range) return true;
 		}
 		return false;
 	}
